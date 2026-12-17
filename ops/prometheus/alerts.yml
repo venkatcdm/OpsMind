@@ -1,0 +1,34 @@
+groups:
+  - name: opsmind
+    rules:
+      - alert: OpsMindApiDown
+        expr: up{job="opsmind-api"} == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: OpsMind API is not reachable by Prometheus
+
+      - alert: OpsMindLatencySloBreach
+        expr: histogram_quantile(0.95, sum by (le) (rate(opsmind_request_latency_seconds_bucket{stage="total"}[5m]))) > 3
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: p95 answer latency above 3s
+
+      - alert: OpsMindHighNoAnswerRate
+        expr: rate(opsmind_no_answer_total[15m]) / clamp_min(rate(opsmind_cache_misses_total[15m]), 0.001) > 0.3
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: More than 30% of questions get no answer — knowledge base gap
+
+      - alert: OpsMindLlmFallbackSurge
+        expr: rate(opsmind_llm_fallback_total[15m]) / clamp_min(rate(opsmind_cache_misses_total[15m]), 0.001) > 0.2
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: More than 20% of answers fell back from the cloud LLM

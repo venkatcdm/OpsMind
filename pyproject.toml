@@ -10,11 +10,21 @@ dependencies = [
     "pydantic-settings>=2.6.0",
     "redis>=5.2.0",
     "qdrant-client>=1.12.0",
+    "httpx>=0.28.0",
+    "python-multipart>=0.0.18",
+    "sentence-transformers>=3.3.0",
+    "beautifulsoup4>=4.12.0",
+    "pypdf>=5.1.0",
+    "pypdfium2>=4.30.0",
+    "rapidocr-onnxruntime>=1.2.3",
+    "python-docx>=1.1.0",
+    "prometheus-client>=0.21.0",
+    "gradio>=5.12.0",
+    "numpy>=2.1.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "httpx>=0.28.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "ruff>=0.8.0",
@@ -26,7 +36,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["app*", "ingest*", "ops*", "evals*"]
+include = ["app*", "ingest*", "ops*", "evals*", "ui*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

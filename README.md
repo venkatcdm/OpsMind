@@ -1,72 +1,95 @@
-# OpsMind
+﻿# OpsMind — AIOps Incident Copilot
 
-RAG-based incident copilot over runbooks and playbooks, operated with production-style health checks and (later) full observability.
+Generic RAG over any uploaded document (PDF incl. scanned/OCR, Word, CSV, JSON, Markdown, text, logs, images) with citations, small-talk handling, Redis caching, Qdrant vector search, reranking, any OpenAI-compatible LLM, Gradio UI, and Prometheus/Grafana monitoring.
 
-## Phase 1 — what’s in the repo
-
-- FastAPI service with `GET /healthz` (liveness) and `GET /readyz` (Redis + Qdrant)
-- Central config via environment variables (`OPSMIND_*`)
-- Docker Compose for **Qdrant** and **Redis**
+**Secrets / API keys:** paste only in local `.env` — see **[SETUP_SECRETS.md](SETUP_SECRETS.md)**.
 
 ## Prerequisites
 
 - Python 3.11+
-- Docker Desktop (or Docker Engine + Compose)
+- Docker (Qdrant + Redis)
+- ~2 GB disk for Hugging Face embedding/reranker models (first run downloads)
 
 ## Quick start
 
 ```powershell
-cd c:\Users\venkat.chidambaram\Desktop\OpsMind
-
-# Infrastructure
+cd C:\Users\venkat.chidambaram\Desktop\OpsMind
 docker compose up -d
 
-# Python env
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-
-# Optional: copy env template
 copy .env.example .env
+```
 
-# API
+**Terminal 1 — API**
+
+```powershell
 python -m app.main
 ```
 
-Verify:
+**Terminal 2 — UI**
 
 ```powershell
-curl http://localhost:8000/healthz
-curl http://localhost:8000/readyz
+python -m ui.gradio_app
 ```
 
-`/readyz` returns `200` when Qdrant and Redis are up; `503` with per-check errors otherwise.
+| What | Where |
+|------|-------|
+| **OpsMind app** (ask, knowledge base, monitoring) | http://localhost:7860 |
+| **Grafana dashboard** (charts over time; `admin` / `admin`) | http://localhost:3000 |
+| **Prometheus** (metrics, alert rules) | http://localhost:9090/alerts |
+| API docs | http://localhost:8000/docs |
+| Raw metrics | http://localhost:8000/metrics |
 
-## Configuration
+The app has four tabs: **Ask OpsMind** (chat with sources and feedback), **Knowledge base** (what is indexed, upload documents), **Monitoring** (live numbers, refreshes every 10 s, links to Grafana), and **How it works** (plain-English explanation for new users).
 
-See [.env.example](.env.example). All settings use the `OPSMIND_` prefix (see `app/config.py`).
+On startup the API ingests `data/seed_runbooks/` into Qdrant (disable with `OPSMIND_SEED_ON_STARTUP=false`).
 
-| Area | Key variables |
-|------|----------------|
-| API | `OPSMIND_HOST`, `OPSMIND_PORT` |
-| Qdrant | `OPSMIND_QDRANT_URL`, `OPSMIND_QDRANT_COLLECTION` |
-| Redis | `OPSMIND_REDIS_URL`, `OPSMIND_REDIS_QUERY_TTL_SECONDS` |
-| Models | `OPSMIND_EMBEDDING_MODEL`, `OPSMIND_RERANKER_MODEL`, … |
-| RAG | `OPSMIND_RETRIEVAL_SCORE_THRESHOLD`, `OPSMIND_RETRIEVAL_TOP_K` |
+## End-to-end flow
+
+1. **Ingest** — seed / local upload / connector sync → parse → chunk → embed → Qdrant; Redis stores content hashes to skip unchanged docs.  
+2. **Query** — Redis cache → embed question → vector search (+ keyword boost) → rerank → LLM or extractive answer + citations.  
+3. **Ops** — `/metrics` (Prometheus), `/ops/summary`, structured request logs.
+
+Answers are written by any OpenAI-compatible LLM (Azure OpenAI, OpenAI, Groq, Hugging Face, Ollama) set via `OPSMIND_LLM_BASE_URL`, `OPSMIND_LLM_MODEL` and `OPSMIND_LLM_API_KEY` — see `SETUP_SECRETS.md`. Without them, or if the call fails, answers use **extractive** mode (most relevant sentences, still cited). Greetings get a direct reply; questions the documents do not cover are refused instead of guessed.
+
+**Corp network:** if `huggingface.co` is blocked, keep `OPSMIND_EMBEDDING_BACKEND=hashing` and `OPSMIND_RERANKER_BACKEND=lexical` in `.env` (defaults in `.env.example`). The full RAG flow still works offline.
+
+## API highlights
+
+| Endpoint | Purpose |
+|----------|---------|
+| `POST /query` | Ask a question |
+| `POST /ingest/seed` | Re-index the sample documents |
+| `POST /ingest/local` | Upload files (multipart `files`) |
+| `POST /ingest/sync/{source}` | `sharepoint`, `google_drive`, `confluence` (needs secrets) |
+| `GET /ingest/status` | Connector configuration |
+| `POST /feedback` | `up` / `down` |
+| `GET /healthz` / `GET /readyz` | Probes |
+
+## Verify
+
+```powershell
+pytest
+python scripts/verify_flow.py
+python -m evals.runner --base-url http://127.0.0.1:8000
+```
+
+`verify_flow.py` loads models and runs ingest + query in-process (requires Docker).
 
 ## Layout
 
 ```
-app/      FastAPI app, config, health
-ingest/   ingestion pipeline (phase 2)
-ops/      telemetry and metrics (phase 6)
-evals/    golden Q&A evals (phase 7)
+app/           FastAPI, RAG, routes
+ingest/        Parsers, connectors, pipeline
+ops/           Embeddings, Prometheus metrics
+ui/            Gradio client
+evals/         Golden set: correct source cited, greeting handled, off-topic refused
+data/seed_runbooks/
+scripts/
 ```
 
-## Tests
+## Connectors
 
-```powershell
-pytest
-```
-
-Integration tests expect `docker compose up -d` (Qdrant + Redis on default ports).
+**Local + seed** work out of the box. **SharePoint, Google Drive, Confluence** require credentials documented in [SETUP_SECRETS.md](SETUP_SECRETS.md); sync endpoints return `needs_credentials` until implemented with your keys.

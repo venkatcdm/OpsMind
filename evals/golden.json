@@ -1,0 +1,25 @@
+[
+  {
+    "question": "Pods are restarting with exit code 137, what do I do?",
+    "expect": "cite",
+    "source": "pod_exit_137.md"
+  },
+  {
+    "question": "What happens when Redis is unavailable?",
+    "expect": "cite",
+    "source": "redis_degraded.md"
+  },
+  {
+    "question": "We are getting 429 rate limit errors from the inference API",
+    "expect": "cite",
+    "source": "api_rate_limit.md"
+  },
+  {
+    "question": "Hello",
+    "expect": "smalltalk"
+  },
+  {
+    "question": "What is the best pizza recipe?",
+    "expect": "refuse"
+  }
+]

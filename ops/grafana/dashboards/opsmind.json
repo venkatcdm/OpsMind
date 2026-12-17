@@ -1,0 +1,89 @@
+{
+  "uid": "opsmind-overview",
+  "title": "OpsMind — Service Overview",
+  "tags": ["opsmind"],
+  "timezone": "browser",
+  "refresh": "10s",
+  "time": { "from": "now-1h", "to": "now" },
+  "schemaVersion": 39,
+  "panels": [
+    {
+      "type": "row", "title": "Service health", "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 }
+    },
+    {
+      "type": "stat", "title": "API up",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 1 },
+      "targets": [{ "expr": "up{job=\"opsmind-api\"}", "refId": "A" }],
+      "fieldConfig": { "defaults": {
+        "mappings": [{ "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } }],
+        "color": { "mode": "thresholds" },
+        "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] }
+      } }
+    },
+    {
+      "type": "stat", "title": "Questions answered",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 4, "y": 1 },
+      "targets": [{ "expr": "sum(opsmind_cache_hits_total) + sum(opsmind_cache_misses_total)", "refId": "A" }]
+    },
+    {
+      "type": "gauge", "title": "Cache hit ratio",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 9, "y": 1 },
+      "targets": [{ "expr": "sum(opsmind_cache_hits_total) / clamp_min(sum(opsmind_cache_hits_total) + sum(opsmind_cache_misses_total), 1)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 } }
+    },
+    {
+      "type": "stat", "title": "No-answer (knowledge gaps)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 14, "y": 1 },
+      "targets": [{ "expr": "sum(opsmind_no_answer_total)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "color": { "mode": "thresholds" },
+        "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 5 }] } } }
+    },
+    {
+      "type": "stat", "title": "LLM fallbacks",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 19, "y": 1 },
+      "targets": [{ "expr": "sum(opsmind_llm_fallback_total)", "refId": "A" }]
+    },
+    {
+      "type": "row", "title": "Latency", "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 }
+    },
+    {
+      "type": "timeseries", "title": "p95 latency by stage",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(opsmind_request_latency_seconds_bucket[5m])))", "legendFormat": "{{stage}}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "type": "timeseries", "title": "Questions per minute",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+      "targets": [
+        { "expr": "sum(rate(opsmind_cache_misses_total[5m])) * 60", "legendFormat": "new questions", "refId": "A" },
+        { "expr": "sum(rate(opsmind_cache_hits_total[5m])) * 60", "legendFormat": "served from cache", "refId": "B" }
+      ]
+    },
+    {
+      "type": "row", "title": "Answer quality", "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 14 }
+    },
+    {
+      "type": "timeseries", "title": "Median retrieval score",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 15 },
+      "targets": [{ "expr": "histogram_quantile(0.5, sum by (le) (rate(opsmind_retrieval_top_score_bucket[15m])))", "legendFormat": "median top score", "refId": "A" }]
+    },
+    {
+      "type": "bargauge", "title": "User feedback",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 15 },
+      "targets": [{ "expr": "sum by (vote) (opsmind_feedback_total)", "legendFormat": "{{vote}}", "refId": "A" }]
+    }
+  ]
+}
