@@ -5,19 +5,19 @@ import re
 _GREETING = re.compile(
     r"^(hi+|hello+|hey+|hiya|yo|howdy|namaste|good\s+(morning|afternoon|evening|day)|greetings)"
     r"(\s+(there|all|team|opsmind|bot))?[\s!.,:)]*$",
-    re.I,
+    re.IGNORECASE,
 )
 _THANKS = re.compile(
     r"^(thanks?|thank\s+you|thx|ty|cheers|great|awesome|nice|cool|perfect|ok(ay)?|got\s+it)"
     r"[\w\s!.,]{0,20}$",
-    re.I,
+    re.IGNORECASE,
 )
-_BYE = re.compile(r"^(bye|goodbye|see\s+you|cya|good\s+night)[\s!.]*$", re.I)
+_BYE = re.compile(r"^(bye|goodbye|see\s+you|cya|good\s+night)[\s!.]*$", re.IGNORECASE)
 _HELP = re.compile(
     r"^(help|\?|what\s+can\s+you\s+do|who\s+are\s+you|what\s+are\s+you|"
     r"how\s+do\s+(i|you)\s+use\s+(this|you)|what\s+do\s+you\s+know|"
     r"what\s+documents?\s+(do\s+you\s+have|are\s+(there|indexed|loaded)))\??[\s!.]*$",
-    re.I,
+    re.IGNORECASE,
 )
 
 

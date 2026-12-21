@@ -16,7 +16,7 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-_TOKEN = re.compile(r"[a-z0-9]+", re.I)
+_TOKEN = re.compile(r"[a-z0-9]+", re.IGNORECASE)
 
 
 def _tokens(text: str) -> list[str]:

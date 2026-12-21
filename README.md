@@ -73,7 +73,7 @@ Answers are written by any OpenAI-compatible LLM (Azure OpenAI, OpenAI, Groq, Hu
 ```powershell
 pytest
 python scripts/verify_flow.py
-python -m evals.runner --base-url http://127.0.0.1:8000
+python -m evals.runner --base-url http://127.0.0.1:8000 --min-pass 0.9
 ```
 
 `verify_flow.py` loads models and runs ingest + query in-process (requires Docker).
@@ -93,3 +93,10 @@ scripts/
 ## Connectors
 
 **Local + seed** work out of the box. **SharePoint, Google Drive, Confluence** require credentials documented in [SETUP_SECRETS.md](SETUP_SECRETS.md); sync endpoints return `needs_credentials` until implemented with your keys.
+## Evals
+
+`evals/golden.json` holds 22 questions in four categories: **retrieval** (cites the right document and the answer contains the key fact), **paraphrase** (same, worded differently from the document), **smalltalk** (greetings get a reply, not a search) and **refusal** (off-topic questions are declined, nothing is invented). The runner writes `evals/report.md` with per-category scores and latency, and exits non-zero below `--min-pass`.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs lint and unit tests, then starts Qdrant, Redis and the API and runs the evals on every push; the report appears in the run summary.
+
+Current result with the offline embedder: **20/22 (91%)**. The two known misses are a paraphrase ("killed for running out of memory" vs "OOMKilled") that needs a semantic embedding model, and a sentence-selection miss in extractive mode.

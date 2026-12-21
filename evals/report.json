@@ -1,0 +1,251 @@
+{
+  "summary": {
+    "total": 22,
+    "passed": 20,
+    "pass_rate": 0.9090909090909091,
+    "categories": {
+      "retrieval": {
+        "passed": 9,
+        "total": 10
+      },
+      "paraphrase": {
+        "passed": 3,
+        "total": 4
+      },
+      "smalltalk": {
+        "passed": 4,
+        "total": 4
+      },
+      "refusal": {
+        "passed": 4,
+        "total": 4
+      }
+    },
+    "latency_ms": {
+      "p50": 26.8,
+      "p95": 32.5
+    }
+  },
+  "results": [
+    {
+      "id": "oom-direct",
+      "category": "retrieval",
+      "question": "Pods are restarting with exit code 137, what do I do?",
+      "passed": true,
+      "detail": "cited pod_exit_137.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 37.0
+    },
+    {
+      "id": "oom-limits",
+      "category": "retrieval",
+      "question": "How do I check the memory limits of an OOMKilled pod?",
+      "passed": true,
+      "detail": "cited pod_exit_137.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 27.8
+    },
+    {
+      "id": "oom-scale",
+      "category": "retrieval",
+      "question": "How do I scale replicas when a traffic spike causes OOMKilled pods?",
+      "passed": true,
+      "detail": "cited pod_exit_137.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 26.7
+    },
+    {
+      "id": "oom-escalate",
+      "category": "retrieval",
+      "question": "When should I escalate OOMKilled pods to platform on-call?",
+      "passed": true,
+      "detail": "cited pod_exit_137.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 26.8
+    },
+    {
+      "id": "redis-ping",
+      "category": "retrieval",
+      "question": "How do I check Redis health?",
+      "passed": true,
+      "detail": "cited redis_degraded.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 32.5
+    },
+    {
+      "id": "redis-down",
+      "category": "retrieval",
+      "question": "What happens when Redis is unavailable?",
+      "passed": true,
+      "detail": "cited redis_degraded.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 25.9
+    },
+    {
+      "id": "redis-postmortem",
+      "category": "retrieval",
+      "question": "What should we review after a Redis cache incident?",
+      "passed": false,
+      "detail": "right source but answer is missing ['maxmemory']",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 25.7
+    },
+    {
+      "id": "api-429",
+      "category": "retrieval",
+      "question": "We are getting 429 rate limit errors from the inference API",
+      "passed": true,
+      "detail": "cited api_rate_limit.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 27.0
+    },
+    {
+      "id": "api-fallback",
+      "category": "retrieval",
+      "question": "What does OpsMind do when the inference API times out?",
+      "passed": true,
+      "detail": "cited api_rate_limit.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 28.1
+    },
+    {
+      "id": "api-comms",
+      "category": "retrieval",
+      "question": "What should we tell users during an inference API fallback?",
+      "passed": true,
+      "detail": "cited api_rate_limit.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 30.4
+    },
+    {
+      "id": "oom-para",
+      "category": "paraphrase",
+      "question": "my container keeps getting killed for running out of memory",
+      "passed": false,
+      "detail": "expected pod_exit_137.md, cited nothing (model=none)",
+      "model": "none",
+      "cache_hit": false,
+      "latency_ms": 27.3
+    },
+    {
+      "id": "oom-para-alert",
+      "category": "paraphrase",
+      "question": "what alert should we add to catch memory problems before pods crash?",
+      "passed": true,
+      "detail": "cited pod_exit_137.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 30.1
+    },
+    {
+      "id": "redis-para",
+      "category": "paraphrase",
+      "question": "cache hit ratio dropped and latency went up in grafana",
+      "passed": true,
+      "detail": "cited redis_degraded.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 28.5
+    },
+    {
+      "id": "api-para",
+      "category": "paraphrase",
+      "question": "hugging face token expired, answers got shorter",
+      "passed": true,
+      "detail": "cited api_rate_limit.md",
+      "model": "extractive",
+      "cache_hit": false,
+      "latency_ms": 28.4
+    },
+    {
+      "id": "hello",
+      "category": "smalltalk",
+      "question": "Hello",
+      "passed": true,
+      "detail": "model=smalltalk",
+      "model": "smalltalk",
+      "cache_hit": false,
+      "latency_ms": 24.6
+    },
+    {
+      "id": "good-morning",
+      "category": "smalltalk",
+      "question": "Good morning!",
+      "passed": true,
+      "detail": "model=smalltalk",
+      "model": "smalltalk",
+      "cache_hit": false,
+      "latency_ms": 19.0
+    },
+    {
+      "id": "thanks",
+      "category": "smalltalk",
+      "question": "thank you",
+      "passed": true,
+      "detail": "model=smalltalk",
+      "model": "smalltalk",
+      "cache_hit": false,
+      "latency_ms": 19.2
+    },
+    {
+      "id": "help",
+      "category": "smalltalk",
+      "question": "what can you do?",
+      "passed": true,
+      "detail": "model=smalltalk",
+      "model": "smalltalk",
+      "cache_hit": false,
+      "latency_ms": 18.7
+    },
+    {
+      "id": "pizza",
+      "category": "refusal",
+      "question": "What is the best pizza recipe?",
+      "passed": true,
+      "detail": "refused",
+      "model": "none",
+      "cache_hit": false,
+      "latency_ms": 24.3
+    },
+    {
+      "id": "capital",
+      "category": "refusal",
+      "question": "What is the capital of France?",
+      "passed": true,
+      "detail": "refused",
+      "model": "none",
+      "cache_hit": false,
+      "latency_ms": 24.4
+    },
+    {
+      "id": "stocks",
+      "category": "refusal",
+      "question": "Should I buy Tesla stock this week?",
+      "passed": true,
+      "detail": "refused",
+      "model": "none",
+      "cache_hit": false,
+      "latency_ms": 23.6
+    },
+    {
+      "id": "football",
+      "category": "refusal",
+      "question": "Who won the football world cup in 2018?",
+      "passed": true,
+      "detail": "refused",
+      "model": "none",
+      "cache_hit": false,
+      "latency_ms": 24.0
+    }
+  ]
+}

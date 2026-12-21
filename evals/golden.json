@@ -1,25 +1,27 @@
 [
-  {
-    "question": "Pods are restarting with exit code 137, what do I do?",
-    "expect": "cite",
-    "source": "pod_exit_137.md"
-  },
-  {
-    "question": "What happens when Redis is unavailable?",
-    "expect": "cite",
-    "source": "redis_degraded.md"
-  },
-  {
-    "question": "We are getting 429 rate limit errors from the inference API",
-    "expect": "cite",
-    "source": "api_rate_limit.md"
-  },
-  {
-    "question": "Hello",
-    "expect": "smalltalk"
-  },
-  {
-    "question": "What is the best pizza recipe?",
-    "expect": "refuse"
-  }
+  {"id": "oom-direct", "category": "retrieval", "question": "Pods are restarting with exit code 137, what do I do?", "expect": "cite", "source": "pod_exit_137.md", "must_contain": ["137"]},
+  {"id": "oom-limits", "category": "retrieval", "question": "How do I check the memory limits of an OOMKilled pod?", "expect": "cite", "source": "pod_exit_137.md", "must_contain": ["kubectl describe pod"]},
+  {"id": "oom-scale", "category": "retrieval", "question": "How do I scale replicas when a traffic spike causes OOMKilled pods?", "expect": "cite", "source": "pod_exit_137.md", "must_contain": ["kubectl scale"]},
+  {"id": "oom-escalate", "category": "retrieval", "question": "When should I escalate OOMKilled pods to platform on-call?", "expect": "cite", "source": "pod_exit_137.md", "must_contain": ["platform on-call"]},
+  {"id": "redis-ping", "category": "retrieval", "question": "How do I check Redis health?", "expect": "cite", "source": "redis_degraded.md", "must_contain": ["ping"]},
+  {"id": "redis-down", "category": "retrieval", "question": "What happens when Redis is unavailable?", "expect": "cite", "source": "redis_degraded.md", "must_contain": ["redis"]},
+  {"id": "redis-postmortem", "category": "retrieval", "question": "What should we review after a Redis cache incident?", "expect": "cite", "source": "redis_degraded.md", "must_contain": ["maxmemory"]},
+  {"id": "api-429", "category": "retrieval", "question": "We are getting 429 rate limit errors from the inference API", "expect": "cite", "source": "api_rate_limit.md", "must_contain": ["429"]},
+  {"id": "api-fallback", "category": "retrieval", "question": "What does OpsMind do when the inference API times out?", "expect": "cite", "source": "api_rate_limit.md", "must_contain": ["extractive"]},
+  {"id": "api-comms", "category": "retrieval", "question": "What should we tell users during an inference API fallback?", "expect": "cite", "source": "api_rate_limit.md", "must_contain": ["citations"]},
+
+  {"id": "oom-para", "category": "paraphrase", "question": "my container keeps getting killed for running out of memory", "expect": "cite", "source": "pod_exit_137.md"},
+  {"id": "oom-para-alert", "category": "paraphrase", "question": "what alert should we add to catch memory problems before pods crash?", "expect": "cite", "source": "pod_exit_137.md"},
+  {"id": "redis-para", "category": "paraphrase", "question": "cache hit ratio dropped and latency went up in grafana", "expect": "cite", "source": "redis_degraded.md"},
+  {"id": "api-para", "category": "paraphrase", "question": "hugging face token expired, answers got shorter", "expect": "cite", "source": "api_rate_limit.md"},
+
+  {"id": "hello", "category": "smalltalk", "question": "Hello", "expect": "smalltalk"},
+  {"id": "good-morning", "category": "smalltalk", "question": "Good morning!", "expect": "smalltalk"},
+  {"id": "thanks", "category": "smalltalk", "question": "thank you", "expect": "smalltalk"},
+  {"id": "help", "category": "smalltalk", "question": "what can you do?", "expect": "smalltalk"},
+
+  {"id": "pizza", "category": "refusal", "question": "What is the best pizza recipe?", "expect": "refuse"},
+  {"id": "capital", "category": "refusal", "question": "What is the capital of France?", "expect": "refuse"},
+  {"id": "stocks", "category": "refusal", "question": "Should I buy Tesla stock this week?", "expect": "refuse"},
+  {"id": "football", "category": "refusal", "question": "Who won the football world cup in 2018?", "expect": "refuse"}
 ]

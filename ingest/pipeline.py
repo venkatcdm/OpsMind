@@ -80,7 +80,7 @@ class IngestPipeline:
                 count = await self.store.upsert_chunks(payloads, vectors)
                 await self.redis.set(key, doc_hash, ex=self.settings.redis_embedding_ttl_seconds)
                 ingested += count
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 failed += 1
                 errors.append(f"{doc.doc_id}: {exc}")
                 logger.exception("ingest failed for %s", doc.doc_id)
