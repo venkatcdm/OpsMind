@@ -1,5 +1,5 @@
 groups:
-  - name: opsmind
+  - name: opsmind-availability
     rules:
       - alert: OpsMindApiDown
         expr: up{job="opsmind-api"} == 0
@@ -9,29 +9,31 @@ groups:
         annotations:
           summary: OpsMind API is not reachable by Prometheus
 
-      - alert: OpsMindLatencySloBreach
-        expr: histogram_quantile(0.95, sum by (le) (rate(opsmind_request_latency_seconds_bucket{stage="total"}[5m]))) > 3
-        for: 10m
+      - alert: OpsMindRedisDown
+        expr: opsmind_dependency_up{name="redis"} == 0
+        for: 1m
         labels:
           severity: page
         annotations:
-          summary: p95 answer latency above 3s
+          summary: Redis is unreachable. Caching and rate limiting are degraded.
 
-      - alert: OpsMindHighNoAnswerRate
-        expr: rate(opsmind_no_answer_total[15m]) / clamp_min(rate(opsmind_cache_misses_total[15m]), 0.001) > 0.3
-        for: 15m
+      - alert: OpsMindQdrantDown
+        expr: opsmind_dependency_up{name="qdrant"} == 0
+        for: 1m
         labels:
-          severity: ticket
+          severity: page
         annotations:
-          summary: More than 30% of questions get no answer — knowledge base gap
+          summary: Qdrant is unreachable. Questions cannot be answered.
 
-      - alert: OpsMindLlmFallbackSurge
-        expr: rate(opsmind_llm_fallback_total{reason="llm_error"}[15m]) / clamp_min(rate(opsmind_cache_misses_total[15m]), 0.001) > 0.2
-        for: 15m
+      - alert: OpsMindHighErrorRate
+        expr: |
+          sum(rate(opsmind_http_requests_total{status="5xx"}[5m]))
+            / clamp_min(sum(rate(opsmind_http_requests_total[5m])), 0.001) > 0.05
+        for: 5m
         labels:
-          severity: ticket
+          severity: page
         annotations:
-          summary: More than 20% of LLM calls are failing — answers degraded to extractive
+          summary: More than 5% of API requests fail with a 5xx error
 
       - alert: OpsMindServerErrors
         expr: sum(rate(opsmind_unhandled_errors_total[5m])) > 0.05
@@ -39,12 +41,111 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: OpsMind is returning unhandled 500 errors
+          summary: OpsMind is raising unhandled exceptions
 
+  - name: opsmind-latency
+    rules:
+      - alert: OpsMindFirstTokenSlow
+        # Sized for the local llama3.2 on a laptop GPU (p95 about 19s). On a dedicated GPU, tighten to 3s.
+        expr: histogram_quantile(0.95, sum by (le) (rate(opsmind_llm_first_token_seconds_bucket[10m]))) > 25
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: p95 time to first answer word is above 25s. Users are waiting on a blank reply.
+
+      - alert: OpsMindAnswerLatencyHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(opsmind_request_latency_seconds_bucket{stage="total"}[10m]))) > 45
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: p95 full answer time is above 45s
+
+  - name: opsmind-quality
+    rules:
+      - alert: OpsMindHighNoAnswerRate
+        expr: |
+          sum(rate(opsmind_questions_total{outcome="declined"}[15m]))
+            / clamp_min(sum(rate(opsmind_questions_total{outcome!="smalltalk"}[15m])), 0.001) > 0.3
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: More than 30% of questions are not covered by the documents. Knowledge base gap.
+
+      - alert: OpsMindUngroundedAnswers
+        expr: |
+          sum(rate(opsmind_answer_citations_bucket{le="0.0"}[30m]))
+            / clamp_min(sum(rate(opsmind_answer_citations_count[30m])), 0.001) > 0.2
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: More than 20% of generated answers cite no source
+
+      - alert: OpsMindLlmFallbackSurge
+        expr: |
+          sum(rate(opsmind_llm_fallback_total{reason="llm_error"}[15m]))
+            / clamp_min(sum(rate(opsmind_questions_total{outcome=~"llm|extractive"}[15m])), 0.001) > 0.2
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: More than 20% of LLM calls fail. Answers degraded to extractive.
+
+      - alert: OpsMindNegativeFeedback
+        expr: |
+          sum(increase(opsmind_feedback_total{vote="down"}[1h]))
+            / clamp_min(sum(increase(opsmind_feedback_total[1h])), 1) > 0.4
+          and sum(increase(opsmind_feedback_total[1h])) >= 5
+        labels:
+          severity: ticket
+        annotations:
+          summary: More than 40% of user votes in the last hour are thumbs down
+
+      - alert: OpsMindLowCacheHitRatio
+        expr: |
+          sum(rate(opsmind_cache_hits_total[1h]))
+            / clamp_min(sum(rate(opsmind_cache_hits_total[1h])) + sum(rate(opsmind_cache_misses_total[1h])), 0.001) < 0.05
+          and sum(increase(opsmind_cache_misses_total[1h])) > 50
+        for: 30m
+        labels:
+          severity: info
+        annotations:
+          summary: Under 5% of questions hit the cache. Check the TTL or whether the cache is being flushed.
+
+      - alert: OpsMindEmptyKnowledgeBase
+        expr: opsmind_index_chunks == 0
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: The vector index is empty. Every question will be declined.
+
+  - name: opsmind-security
+    rules:
       - alert: OpsMindAuthFailureSpike
         expr: sum(rate(opsmind_auth_failures_total[5m])) * 60 > 30
         for: 5m
         labels:
           severity: ticket
         annotations:
-          summary: More than 30 rejected API keys per minute — misconfigured client or key guessing
+          summary: More than 30 rejected API keys per minute. Misconfigured client or key guessing.
+
+      - alert: OpsMindRateLimitSurge
+        expr: sum(rate(opsmind_rate_limited_total[5m])) * 60 > 10
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: More than 10 requests per minute are being rate limited
+
+  - name: opsmind-demo
+    rules:
+      - alert: OpsMindTestAlert
+        expr: opsmind_test_alert_active == 1
+        labels:
+          severity: info
+        annotations:
+          summary: Test alert fired from the OpsMind Monitoring page. It resolves by itself in about 2 minutes.

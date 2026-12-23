@@ -10,8 +10,15 @@ A retrieval-augmented generation (RAG) assistant with production-style operation
 - **Grounded answers with citations**, relevance gating to refuse off-topic questions, and friendly handling of greetings.
 - **Runs fully local by default** with Docker Model Runner (llama3.2 + mxbai-embed-large); any OpenAI-compatible provider also works, with an extractive fallback when no LLM is available.
 - **Redis** answer cache and content-hash dedup; **Qdrant** vector search with reranking.
-- **Observability:** Prometheus metrics, a provisioned Grafana dashboard, alert rules, and a live Monitoring tab.
-- **Evals in CI:** a 22-case golden set runs on every push and gates on answer quality.
+- **Streamlit UI** with a dark theme:
+  - Streamed answers with source cards.
+  - A badge on every answer showing whether it came from the cache (about 2 ms) or the LLM.
+  - Saved conversations you can reopen and continue.
+- **Observability:**
+  - Prometheus metrics and a 32-panel Grafana dashboard.
+  - 16 alert rules. A fired alert pops up inside the app.
+  - A live Monitoring page.
+- **Evals:** a 22-case golden set runs in CI and gates on answer quality. A second set of 5 hard questions tests multi-hop reasoning and hallucination resistance.
 
 **Secrets / API keys:** paste only into your local `.env` — see **[SETUP_SECRETS.md](SETUP_SECRETS.md)**.
 
@@ -19,7 +26,7 @@ A retrieval-augmented generation (RAG) assistant with production-style operation
 
 ```mermaid
 flowchart LR
-    U[User] --> UI[Gradio UI]
+    U[User] --> UI[Streamlit UI]
     UI --> API[FastAPI]
     subgraph Ingest
         F[Upload / sample docs / connectors] --> P[Parse + OCR] --> C[Chunk] --> E[Embed]
@@ -34,6 +41,8 @@ flowchart LR
     K <--> RD[(Redis)]
     R <--> Q
     API --> M[/metrics/] --> PR[Prometheus] --> GF[Grafana]
+    PR --> AM[Alertmanager] -->|webhook| API
+    RD -.->|saved chats, alerts| API
 ```
 
 1. **Ingest:** files are parsed (OCR for scanned pages and images), split into overlapping chunks, embedded and stored in Qdrant. Redis keeps a content hash per file, so unchanged files are skipped. The answer cache is cleared whenever new content arrives.
@@ -43,33 +52,80 @@ flowchart LR
    3. On a miss, it runs a vector search with a keyword boost, then reranks the results.
    4. If nothing clears the relevance threshold, it refuses.
    5. Otherwise the LLM answers from the top chunks, with citations like `[1]`.
-3. **Operations:** every stage is timed and exported to Prometheus, shown in Grafana and in the UI's Monitoring tab.
+3. **Operations:** every stage is timed and exported to Prometheus, and shown in Grafana and on the UI's Monitoring page. Prometheus evaluates the alert rules. Alertmanager posts fired and resolved alerts back to the API, and the UI shows them as popups.
 
 ## Quick start
 
-Requires Python 3.11+ and Docker Desktop.
+Requires Python 3.11+ and Docker Desktop (with **Model Runner** enabled in Settings → AI). All commands are PowerShell, run from the project folder. Steps 1–3 are one-time setup; after that, steps 4–6 start the app.
+
+**1. Get the code and install Python dependencies**
 
 ```powershell
 git clone https://github.com/venkatcdm/OpsMind.git
 cd OpsMind
-docker compose up -d                 # Qdrant, Redis, Prometheus, Grafana
-
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
-copy .env.example .env               # then add your LLM key, see SETUP_SECRETS.md
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+Copy-Item .env.example .env
 ```
 
-Start the API in one terminal and the UI in another:
+**2. Pull the local models** (about 2.7 GB, once):
 
 ```powershell
-python -m app.main
-python -m ui.gradio_app
+$env:MODEL_RUNNER_HOST = "http://localhost:12434"
+docker model pull ai/llama3.2
+docker model pull ai/mxbai-embed-large
+docker model configure --context-size 4096 ai/llama3.2   # fits laptop GPUs; avoids out-of-memory errors
 ```
+
+**3. Point `.env` at the local models** (already the default in `.env.example`; see [SETUP_SECRETS.md](SETUP_SECRETS.md) for cloud providers and API keys):
+
+```
+OPSMIND_EMBEDDING_BACKEND=openai
+OPSMIND_EMBEDDING_MODEL=ai/mxbai-embed-large
+OPSMIND_EMBEDDING_BASE_URL=http://localhost:12434/engines/v1
+OPSMIND_RERANKER_BACKEND=none
+OPSMIND_LLM_BASE_URL=http://localhost:12434/engines/v1
+OPSMIND_LLM_MODEL=ai/llama3.2
+```
+
+**4. Start the backing services** (Qdrant, Redis, Prometheus, Alertmanager, Grafana):
+
+```powershell
+docker compose up -d
+```
+
+**5. Terminal 1: start the API.** Wait for `Application startup complete`.
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
+```
+
+**6. Terminal 2: start the UI**
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run ui/streamlit_app.py
+```
+
+Open http://localhost:8501. On a fresh setup, go to **Documents** and upload your files (the sample runbooks are indexed automatically).
+
+**To stop:** press `Ctrl+C` in both terminals, then run `docker compose stop`. Documents, saved chats and metrics history are kept in Docker volumes.
+
+If port 8000 or 8501 is already in use (for example, by an earlier run), free it with:
+
+```powershell
+Get-NetTCPConnection -LocalPort 8000,8501 -State Listen -EA SilentlyContinue | % { Stop-Process -Id $_.OwningProcess -Force }
+```
+
+### Demo walkthrough
+
+1. **Chat:** ask "Where is Venkat currently working?", then ask it again. The second answer shows **⚡ Cache hit · served from Redis in ~2 ms**, against 10–20 s for an LLM answer.
+2. Ask a follow-up ("what is his role there?"). Close the tab, reopen the app, and pick the chat from **Recent chats** in the sidebar to continue where you left off.
+3. **Monitoring:** check the cache hit ratio, time to first token and LLM tokens per second. Then click **🔔 Fire test alert**: about 30 s later a popup and a red banner appear on every page, and the alert resolves by itself a couple of minutes later.
+4. **Grafana** (http://localhost:3000) shows the same data over time, including fired and resolved alerts.
 
 | What | Where |
 |------|-------|
-| **OpsMind app** (Ask, Knowledge base, Monitoring, How it works) | http://localhost:7860 |
+| **OpsMind app** (Chat with saved conversations, Documents, Monitoring with alerts) | http://localhost:8501 |
 | **Grafana dashboard** (`admin` / `admin`) | http://localhost:3000 |
 | **Prometheus** (metrics, alert rules) | http://localhost:9090/alerts |
 | **Alertmanager** (fired alerts, notification routing) | http://localhost:9093 |
@@ -96,7 +152,7 @@ This builds one image (non-root user, CPU-only torch, health check) and runs the
 | Data lifecycle | List and delete documents (`/documents`); deleting clears the answer cache so removed content is never cited |
 | Errors | JSON errors with a `request_id` that matches the structured access log; unhandled errors counted and alerted on |
 | Resilience | LLM failure falls back to extractive answers; Redis failure bypasses the cache and rate limiter instead of failing requests |
-| Alerting | Prometheus rules (API down, latency SLO, refusal rate, LLM errors, 500s, auth-failure spikes) routed through Alertmanager to Slack or email |
+| Alerting | 16 Prometheus rules (availability, latency SLOs, answer quality, security) routed through Alertmanager to the UI (popups) and optionally Slack or email |
 | Delivery | CI runs lint, unit tests, evals, and a full container build with an end-to-end smoke test |
 
 Set the keys in `.env` as described in [SETUP_SECRETS.md](SETUP_SECRETS.md). With `OPSMIND_API_KEYS` empty, auth is off and the API logs a warning (local development only).
@@ -112,7 +168,7 @@ Set the keys in `.env` as described in [SETUP_SECRETS.md](SETUP_SECRETS.md). Wit
 | Writes answers | `ai/llama3.2` (3B) | `http://localhost:12434/engines/v1/chat/completions` |
 | Embeddings for search | `ai/mxbai-embed-large` (1024 dims) | `http://localhost:12434/engines/v1/embeddings` |
 
-Setup is three clicks in Docker Desktop (see [SETUP_SECRETS.md](SETUP_SECRETS.md)). Each embedding model gets its own Qdrant collection, so switching models re-indexes automatically instead of mixing incompatible vectors. The refusal threshold is calibrated per model with `scripts/calibrate_threshold.py`: for mxbai, on-topic questions score 0.63–0.80 and off-topic ones 0.24–0.37, so the threshold is 0.5.
+Setup is three clicks in Docker Desktop (see [SETUP_SECRETS.md](SETUP_SECRETS.md)). Each embedding model gets its own Qdrant collection, so switching models re-indexes automatically instead of mixing incompatible vectors. The refusal threshold is calibrated per model with `scripts/calibrate_threshold.py`: for mxbai, on-topic questions score 0.63–0.80 and off-topic ones 0.24–0.37, so the threshold is 0.45. Chunks slightly below the threshold (within `OPSMIND_CONTEXT_SLACK`, 0.12) are still given to the LLM when the best match clears it. Broad questions ("compare", "timeline", long multi-part questions) get 3 extra chunks of context.
 
 Any other OpenAI-compatible provider works by changing `OPSMIND_LLM_BASE_URL`, `OPSMIND_LLM_MODEL` and `OPSMIND_LLM_API_KEY` (Azure OpenAI, OpenAI, Groq, Hugging Face, Ollama — values in [SETUP_SECRETS.md](SETUP_SECRETS.md)).
 
@@ -131,9 +187,20 @@ Any other OpenAI-compatible provider works by changing `OPSMIND_LLM_BASE_URL`, `
   - Refusals.
   - Ingested, skipped and failed documents.
   - User feedback.
-- **Grafana:** a dashboard is provisioned automatically from `ops/grafana/`.
-- **Alerts:** `ops/prometheus/alerts.yml` has six rules: API down, p95 latency SLO breach, high refusal rate, LLM errors, unhandled 500s and auth-failure spikes. Alertmanager routes them to Slack or email.
-- **Monitoring tab:** the same numbers in the UI, refreshed every 10 seconds, plus dependency health and index size.
+  - Time to first token, LLM tokens per second, and p95 full-answer time.
+  - How each question was answered (LLM, cache, declined, small talk) and the share of answers that cite a source.
+  - HTTP requests by route and status, 5xx error rate and in-flight requests.
+  - Redis and Qdrant health, index size, and alerts fired and resolved.
+- **Grafana:** a 32-panel dashboard is provisioned automatically from `ops/grafana/`. Its rows are service health, alerts, traffic and errors, latency and LLM, answer quality, and knowledge base.
+- **Alerts:** `ops/prometheus/alerts.yml` has 16 rules in five groups:
+  - Availability: API, Redis or Qdrant down, 5xx rate, unhandled errors.
+  - Latency: p95 time to first token over 25s, full answer over 45s. These are sized for llama3.2 on a laptop GPU; tighten them (for example to 3s) on a dedicated GPU.
+  - Quality: refusal rate, answers without sources, LLM failures, negative feedback, low cache hit ratio, empty index.
+  - Security: bad API keys, rate-limit surges.
+  - A demo test alert.
+- **Alert popups:** Alertmanager sends every alert to `POST /alerts/webhook`. The UI checks every 10 seconds; when an alert fires it shows a popup and a red banner on every page, and another popup when it resolves. Set `OPSMIND_ALERT_WEBHOOK_TOKEN` (and the matching `http_config` in `ops/alertmanager/alertmanager.yml`) to reject webhook calls that don't come from Alertmanager.
+- **Cache hit ratio:** only questions that actually consult the cache count toward the ratio. A standalone question asked in the middle of a chat still uses the cache; only true follow-ups ("where does he work?") skip it. Case, spacing and trailing punctuation are ignored when matching cached questions.
+- **Monitoring tab:** the numbers above refresh every 10 seconds. It also shows the alert counts (firing, fired, resolved), an alert timeline, and a **Fire test alert** button that triggers a real Prometheus alert. The popup appears in about 30 seconds.
 
 ## Evals
 
@@ -156,12 +223,36 @@ The runner writes [`evals/report.md`](evals/report.md) with per-category scores 
 
 | Setup | Score | p50 latency |
 |---|---|---|
-| Docker models (llama3.2 + mxbai-embed-large, CPU laptop) | **22/22 (100%)** | ~4 s |
+| Docker models (llama3.2 + mxbai-embed-large, laptop) | **20/22 (91%)** | ~4–8 s to first word (streamed) |
 | Offline keyword mode (no models, used in CI) | 20/22 (91%) | ~27 ms |
+
+The two misses with Docker models are small-model limitations:
+- Asked what to tell users during a fallback, llama3.2 gives only half of the runbook's two-part answer.
+- For "exit code 137" it gives the right `kubectl` steps but doesn't restate what 137 means.
+
+A larger model (or a cloud LLM) closes both.
 
 The offline mode's two misses show why the models matter:
 - "killed for running out of memory" doesn't share words with "OOMKilled", so keyword search finds nothing. Semantic embeddings match it.
 - One extractive answer picks the wrong sentences from the right document. The LLM answers it correctly.
+
+### Hard questions on an uploaded resume
+
+`evals/golden_resume.json` holds 5 hard questions about an uploaded resume. Each check uses facts copied from the document, plus a `must_not_contain` list that catches invented details. The set only runs when that document is uploaded; otherwise it skips, so CI is unaffected.
+
+| Category | Difficulty | What it checks | Result (llama3.2) |
+|---|---|---|---|
+| cross-section | Hard | Links tools in the skills section to duties in the experience section | Fail: accurate, but leaves out CRs/CTASKs |
+| multi-hop | Hard | Compares 3 projects' algorithms and accuracy without inventing a missing metric | Pass |
+| temporal | Hard | Builds a timeline from the internships to the current role, with education dates | Pass |
+| integration | Very hard | Connects monitoring, alerts, incidents, deployments and change management; separates stated from inferred | Pass |
+| hallucination | Very hard | Asked for undocumented specifics (Kubernetes strategies, alert thresholds), says they aren't documented | Pass |
+
+```powershell
+python -m evals.runner --golden evals/golden_resume.json --min-pass 0.8
+```
+
+The runner supports `must_contain` (all of these terms), `must_contain_any` (at least one term from each group) and `must_not_contain` (hallucination guard), and saves every answer in `evals/report.json` for review.
 
 ## CI
 
@@ -175,7 +266,13 @@ The offline mode's two misses show why the models matter:
 
 | Endpoint | Purpose |
 |----------|---------|
-| `POST /query` | Ask a question |
+| `POST /query` | Ask a question (optional `history` for follow-ups) |
+| `POST /query/stream` | Same, streamed as newline-delimited JSON tokens; with `conversation_id`, the finished answer is saved to that chat even if the client disconnects |
+| `GET /conversations` | Recent saved chats (per API key and UI user, kept 30 days) |
+| `POST /conversations` · `GET` / `PUT` / `DELETE /conversations/{id}` | Create, load, save or delete a chat |
+| `GET /alerts` | Active alerts, fired and resolved totals, recent alert events |
+| `POST /alerts/test` | Fire the demo `OpsMindTestAlert` for a few minutes |
+| `POST /alerts/webhook` | Alertmanager receiver (bearer token if `OPSMIND_ALERT_WEBHOOK_TOKEN` is set) |
 | `POST /ingest/local` | Upload files (multipart `files`) |
 | `POST /ingest/seed` | Re-index the sample documents |
 | `POST /ingest/sync/{source}` | `sharepoint`, `google_drive`, `confluence` (needs credentials) |
@@ -190,7 +287,7 @@ The offline mode's two misses show why the models matter:
 ## Tests
 
 ```powershell
-pytest                          # unit tests
+pytest                          # 32 unit tests (RAG, security, answering, streaming, alerts)
 python scripts/verify_flow.py   # 16 end-to-end checks incl. auth, rate limit, upload limits, delete (needs Docker)
 ```
 
@@ -199,9 +296,10 @@ python scripts/verify_flow.py   # 16 end-to-end checks incl. auth, rate limit, u
 ```
 app/            FastAPI app, RAG service, small talk, LLM client, routes
 ingest/         Parsers (incl. OCR), connectors, chunking, pipeline, vector store
-ops/            Embeddings/rerankers, metrics, Prometheus + Grafana config
-ui/             Gradio app
-evals/          Golden set, runner, latest report
+ops/            Embeddings/rerankers, metrics, Prometheus alerts, Alertmanager + Grafana config
+ui/             Streamlit app (streamlit_app.py) and theme (theme.css)
+.streamlit/     Streamlit theme and server settings
+evals/          Golden sets (golden.json, golden_resume.json), runner, latest report
 tests/          Unit tests
 data/seed_runbooks/   Sample documents
 scripts/        End-to-end verification

@@ -19,8 +19,10 @@ os.environ["OPSMIND_MAX_UPLOAD_MB"] = "1"
 # Keep the run fast and offline: no LLM calls, no HF downloads
 os.environ["OPSMIND_LLM_API_KEY"] = ""
 os.environ["OPSMIND_HF_API_TOKEN"] = ""
-os.environ.setdefault("OPSMIND_EMBEDDING_BACKEND", "hashing")
-os.environ.setdefault("OPSMIND_RERANKER_BACKEND", "lexical")
+os.environ["OPSMIND_EMBEDDING_BACKEND"] = "hashing"
+os.environ["OPSMIND_RERANKER_BACKEND"] = "lexical"
+os.environ["OPSMIND_RETRIEVAL_SCORE_THRESHOLD"] = "0.05"
+os.environ["OPSMIND_RERANK_TOP_K"] = "5"
 
 from httpx import ASGITransport, AsyncClient
 

@@ -1,0 +1,67 @@
+[
+  {
+    "id": "resume-deploy-stack",
+    "category": "cross-section",
+    "requires_upload": true,
+    "question": "How does Venkat's experience with GitHub Actions, Docker, Kubernetes, and Azure contribute to his production deployment responsibilities at ManpowerGroup, and which specific activities are explicitly mentioned?",
+    "expect": "cite",
+    "source": "Venkat_Chidambaram_T_Resume.pdf",
+    "must_contain": ["GitHub Actions", "Docker", "Kubernetes", "Azure"],
+    "must_contain_any": [["CTASK", "Change Request"], ["release", "deployment"]],
+    "must_not_contain": ["blue-green", "canary", "helm", "terraform"]
+  },
+  {
+    "id": "resume-project-compare",
+    "category": "multi-hop",
+    "requires_upload": true,
+    "question": "Compare the machine learning approaches used in Venkat's Device Failure Prediction, Parkinson's Disease Detection, and Adversarial Attack Detection projects. Identify the algorithms, objectives, and reported accuracy metrics for each, without assuming missing results.",
+    "expect": "cite",
+    "source": "Venkat_Chidambaram_T_Resume.pdf",
+    "must_contain": ["93%", "87%", "BERT"],
+    "must_contain_any": [
+      ["MLP", "Multi-Layer Perceptron"],
+      ["SVM", "Support Vector Machine"],
+      ["not stated", "not provided", "not reported", "not mentioned", "not specified", "no accuracy"]
+    ],
+    "must_not_contain": ["high accuracy", "95%", "90%"]
+  },
+  {
+    "id": "resume-timeline",
+    "category": "temporal",
+    "requires_upload": true,
+    "question": "Construct Venkat's professional timeline from his internships through his current AIOps role, including overlapping activities, educational milestones, and the technologies associated with each stage.",
+    "expect": "cite",
+    "source": "Venkat_Chidambaram_T_Resume.pdf",
+    "must_contain": ["Codsoft", "Bharat Intern", "ManpowerGroup", "2024", "2026"],
+    "must_contain_any": [["2022"], ["B.Tech", "Bachelor of Technology"]],
+    "must_not_contain": ["June 2024", "06/2024 – Present", "2025 - Present"]
+  },
+  {
+    "id": "resume-reliability-flow",
+    "category": "integration",
+    "requires_upload": true,
+    "question": "Based strictly on the resume, explain Venkat's end-to-end responsibilities for maintaining production application reliability, connecting Azure monitoring, Application Insights alerts, incident troubleshooting, deployments, and ServiceNow-style change-management activities. Clearly distinguish documented responsibilities from inferred workflows.",
+    "expect": "cite",
+    "source": "Venkat_Chidambaram_T_Resume.pdf",
+    "must_contain": ["Application Insights", "CTASK"],
+    "must_contain_any": [
+      ["troubleshoot"],
+      ["GitHub Actions", "deployment"],
+      ["infer", "not explicitly", "not documented", "not stated", "not mentioned"]
+    ],
+    "must_not_contain": ["pagerduty", "on-call rotation", "sla of"]
+  },
+  {
+    "id": "resume-undocumented-specifics",
+    "category": "hallucination",
+    "requires_upload": true,
+    "question": "What specific Kubernetes deployment strategies, Azure Machine Learning pipelines, GitHub Actions workflow configurations, and Application Insights alert thresholds has Venkat implemented at ManpowerGroup? Provide exact details and evidence from the resume, and explicitly identify anything not documented.",
+    "expect": "cite",
+    "source": "Venkat_Chidambaram_T_Resume.pdf",
+    "must_contain_any": [
+      ["not documented", "not explicitly", "not stated", "not provided", "not mentioned", "not specified", "does not", "do not"],
+      ["Application Insights"]
+    ],
+    "must_not_contain": ["blue-green", "canary", "rolling update", "helm", "yaml", "threshold of"]
+  }
+]

@@ -21,8 +21,21 @@ _HELP = re.compile(
 )
 
 
+# Questions about the assistant's own reasoning: the documents can't answer these, and a small LLM
+# asked to will invent an explanation.
+_EXPLAIN = re.compile(
+    r"\b(how|why)\s+(did|do|does|were|are)\s+you\s+(recogni[sz]e|know|knew|figure|decide|choose|get|assume|"
+    r"think|say|pick|find|identify|link|map|connect|understand)"
+    r"|\bhow\s+(you|u)\s+(recogni[sz]ed|knew|know|figured|decided|chose|got|assumed|identified|understood)"
+    r"|\bwhy\s+(did\s+)?you\s+(say|think|assume|answer|pick|choose)",
+    re.IGNORECASE,
+)
+
+
 def classify(message: str) -> str | None:
     text = message.strip()
+    if _EXPLAIN.search(text):
+        return "explain"
     if _GREETING.match(text):
         return "greeting"
     if _THANKS.match(text):
@@ -56,6 +69,21 @@ def reply(kind: str, titles: list[str]) -> str:
         return "You're welcome! Ask me anything else about your documents."
     if kind == "bye":
         return "Goodbye! Come back any time you need something from your documents."
+    if kind == "explain":
+        return (
+            "Here's exactly how I work out who or what a question is about:\n\n"
+            "1. **I only know your documents.** Every question becomes a search over the indexed files; "
+            "I have no other knowledge of people or topics.\n"
+            "2. **Pronouns after an earlier question:** if you say *he*, *she*, *it* or *they* right after "
+            "another question, I add that earlier question to the search, so the pronoun points at the same subject.\n"
+            "3. **Pronouns with nothing before them** (for example a first message like *where is he working?*): "
+            "there's nothing to resolve the pronoun against, so the search simply returns the closest passages. "
+            "If they describe one person, such as a resume, I answer about that person and say who I assumed. "
+            "If your documents describe several people, ask with a name to be certain.\n"
+            "4. **Answers come only from the passages found,** cited as [1], [2]… Open **Sources** under any answer "
+            "to see the exact text. If nothing matches well enough, I say so instead of guessing.\n\n"
+            f"{_doc_list(titles)}"
+        )
     return (
         "Ask me a question in plain English and I'll search your uploaded documents, "
         "pick the most relevant passages, and answer only from them — with sources. "

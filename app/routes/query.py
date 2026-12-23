@@ -1,15 +1,30 @@
+import asyncio
+import json
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.deps import get_app_state
+from app.routes.conversations import append_turn
 from ops.metrics import REQUESTS_TOTAL
 
 router = APIRouter(tags=["query"])
+_background: set[asyncio.Task] = set()
+
+
+class Turn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=8000)
 
 
 class QueryRequest(BaseModel):
-    question: str = Field(min_length=3, max_length=2000)
+    question: str = Field(min_length=2, max_length=2000)
     source: str | None = None
+    history: list[Turn] = Field(default_factory=list, max_length=20)
+    # When set, the finished question and answer are appended to this saved chat.
+    conversation_id: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
 
 
 class FeedbackRequest(BaseModel):
@@ -17,15 +32,52 @@ class FeedbackRequest(BaseModel):
     vote: str = Field(pattern="^(up|down)$")
 
 
-@router.post("/query")
-async def query(body: QueryRequest, request: Request):
+def _rag(request: Request):
     state = get_app_state(request)
     if state.rag is None:
         REQUESTS_TOTAL.labels(endpoint="query", status="503").inc()
         raise HTTPException(status_code=503, detail="Service is still starting, try again shortly")
-    result = await state.rag.query(body.question, source=body.source)
+    return state.rag
+
+
+@router.post("/query")
+async def query(body: QueryRequest, request: Request):
+    rag = _rag(request)
+    history = [t.model_dump() for t in body.history]
+    result = await rag.query(body.question, source=body.source, history=history)
     REQUESTS_TOTAL.labels(endpoint="query", status="200").inc()
     return result
+
+
+@router.post("/query/stream")
+async def query_stream(body: QueryRequest, request: Request):
+    """Newline-delimited JSON: {"type":"token","text":...} events, then {"type":"done","result":{...}}."""
+    rag = _rag(request)
+    history = [t.model_dump() for t in body.history]
+
+    user = request.headers.get("x-opsmind-user")
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def produce() -> None:
+        # Runs as its own task so a saved chat still gets the answer if the browser disconnects mid-stream.
+        try:
+            async for event in rag.stream_query(body.question, source=body.source, history=history):
+                if event["type"] == "done" and body.conversation_id:
+                    await append_turn(request, user, body.conversation_id, body.question, event["result"])
+                await queue.put(event)
+            REQUESTS_TOTAL.labels(endpoint="query_stream", status="200").inc()
+        finally:
+            await queue.put(None)
+
+    task = asyncio.create_task(produce())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+    async def events():
+        while (event := await queue.get()) is not None:
+            yield json.dumps(event) + "\n"
+
+    return StreamingResponse(events(), media_type="application/x-ndjson")
 
 
 @router.post("/feedback")

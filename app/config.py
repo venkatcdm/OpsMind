@@ -48,8 +48,8 @@ class Settings(BaseSettings):
     retrieval_score_threshold: float = 0.05
     # Share of meaningful question words that must appear in a chunk (lexical reranker only)
     min_lexical_relevance: float = 0.34
-    # Without a reranker, keep only chunks scoring within this margin of the best match
-    relevance_margin: float = 0.06
+    # Without a reranker, chunks down to (threshold - context_slack) are passed to the LLM
+    context_slack: float = 0.12
     retrieval_top_k: int = 20
     rerank_top_k: int = 5
 
@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     max_upload_mb: int = 25
     max_upload_files: int = 20
     cors_origins: str = ""
+    # Shared secret Alertmanager sends as a bearer token; empty accepts any caller (local dev).
+    alert_webhook_token: str | None = None
 
     seed_on_startup: bool = True
     seed_runbooks_dir: Path = Field(default=PROJECT_ROOT / "data" / "seed_runbooks")

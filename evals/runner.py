@@ -34,8 +34,15 @@ def check(case: dict, body: dict) -> tuple[bool, str]:
         if not any(u.endswith(case["source"]) for u in urls):
             return False, f"expected {case['source']}, cited {urls or 'nothing'} (model={model})"
         missing = [t for t in case.get("must_contain", []) if t.lower() not in answer]
+        missing += [
+            " | ".join(group) for group in case.get("must_contain_any", [])
+            if not any(t.lower() in answer for t in group)
+        ]
         if missing:
             return False, f"right source but answer is missing {missing}"
+        invented = [t for t in case.get("must_not_contain", []) if t.lower() in answer]
+        if invented:
+            return False, f"answer states things the document does not say: {invented}"
         return True, f"cited {case['source']}"
     if expect == "smalltalk":
         return model == "smalltalk", f"model={model}"
@@ -45,11 +52,26 @@ def check(case: dict, body: dict) -> tuple[bool, str]:
     return False, f"unknown expectation {expect!r}"
 
 
+def _headers() -> dict:
+    api_key = get_settings().api_key
+    return {"X-API-Key": api_key} if api_key else {}
+
+
+async def unindexed_sources(base_url: str, cases: list[dict]) -> set[str]:
+    """Uploaded documents a case set depends on that are not in the index (seed docs always are)."""
+    needed = {c["source"] for c in cases if c.get("requires_upload")}
+    if not needed:
+        return set()
+    async with httpx.AsyncClient(base_url=base_url, timeout=30.0, headers=_headers()) as client:
+        response = await client.get("/documents")
+        response.raise_for_status()
+        urls = [d.get("url", "") for d in response.json().get("documents", [])]
+    return {s for s in needed if not any(u.endswith(s) for u in urls)}
+
+
 async def run_cases(base_url: str, cases: list[dict]) -> list[dict]:
     results = []
-    api_key = get_settings().api_key
-    headers = {"X-API-Key": api_key} if api_key else {}
-    async with httpx.AsyncClient(base_url=base_url, timeout=120.0, headers=headers) as client:
+    async with httpx.AsyncClient(base_url=base_url, timeout=300.0, headers=_headers()) as client:
         (await client.post("/ingest/seed")).raise_for_status()
         for case in cases:
             t0 = time.perf_counter()
@@ -64,6 +86,7 @@ async def run_cases(base_url: str, cases: list[dict]) -> list[dict]:
                 "question": case["question"],
                 "passed": ok,
                 "detail": detail,
+                "answer": body.get("answer"),
                 "model": body.get("model"),
                 "cache_hit": body.get("cache_hit"),
                 "latency_ms": round(latency_ms, 1),
@@ -109,6 +132,11 @@ def write_report(summary: dict, results: list[dict]) -> str:
         "paraphrase": "Same, but worded differently from the document",
         "smalltalk": "Greetings and help get a friendly reply, not a search",
         "refusal": "Off-topic questions are declined, nothing is made up",
+        "cross-section": "Joins facts from different sections of one document",
+        "multi-hop": "Compares several items without filling in missing results",
+        "temporal": "Orders dates and stages correctly",
+        "integration": "Connects responsibilities and separates stated from inferred",
+        "hallucination": "Says plainly what the document does not contain",
     }
     for cat, s in summary["categories"].items():
         lines.append(f"| {cat} | {meaning.get(cat, '')} | {s['passed']}/{s['total']} |")
@@ -130,9 +158,14 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--min-pass", type=float, default=0.9, help="fail below this pass rate")
+    parser.add_argument("--golden", type=Path, default=GOLDEN, help="case file to run")
     args = parser.parse_args()
 
-    cases = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    cases = json.loads(args.golden.read_text(encoding="utf-8"))
+    missing_docs = asyncio.run(unindexed_sources(args.base_url, cases))
+    if missing_docs:
+        print(f"Skipped: upload {sorted(missing_docs)} first; these cases need it indexed.")
+        raise SystemExit(0)
     results = asyncio.run(run_cases(args.base_url, cases))
     for r in results:
         print(f"{'PASS' if r['passed'] else 'FAIL'} [{r['category']}] {r['question']} — {r['detail']}")

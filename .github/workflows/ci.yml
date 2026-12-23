@@ -92,7 +92,7 @@ jobs:
             -H 'Content-Type: application/json' \
             -d '{"question":"What happens when Redis is unavailable?"}' | tee answer.json
           grep -q redis_degraded answer.json
-          curl -sf http://127.0.0.1:7860 > /dev/null
+          curl -sf http://127.0.0.1:8501/_stcore/health
           curl -sf http://127.0.0.1:9090/-/ready
       - name: Logs on failure
         if: failure()

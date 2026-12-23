@@ -23,7 +23,7 @@ async def main() -> None:
     chunk_vecs = np.asarray(await embedder.embed_texts([c.text for c in chunks]))
     cases = json.loads((Path(__file__).parent.parent / "evals" / "golden.json").read_text("utf-8"))
     cases = [c for c in cases if c["expect"] in ("cite", "refuse")]
-    q_vecs = np.asarray(await embedder.embed_texts([c["question"] for c in cases]))
+    q_vecs = np.asarray([await embedder.embed_query(c["question"]) for c in cases])
     sims = q_vecs @ chunk_vecs.T
     print(f"embedder: {getattr(embedder, 'model_name', type(embedder).__name__)}")
     for case, row in sorted(zip(cases, sims, strict=True), key=lambda x: -x[1].max()):

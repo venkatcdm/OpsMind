@@ -56,6 +56,9 @@ class HashingEmbeddingModel:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.embed_sync, texts)
 
+    async def embed_query(self, text: str) -> list[float]:
+        return (await self.embed_texts([text]))[0]
+
 
 _STOPWORDS = {
     "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "do", "does", "for",
@@ -113,6 +116,9 @@ class SentenceTransformerEmbedding:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.embed_sync, texts)
 
+    async def embed_query(self, text: str) -> list[float]:
+        return (await self.embed_texts([_default_query_prefix(self.model_name) + text]))[0]
+
 
 class CrossEncoderReranker:
     def __init__(self, model_name: str) -> None:
@@ -131,14 +137,27 @@ class CrossEncoderReranker:
         return await loop.run_in_executor(None, self.rerank_sync, query, texts)
 
 
+def _default_query_prefix(model: str) -> str:
+    """Retrieval models trained with a query instruction score far worse without it."""
+    name = model.lower()
+    if "mxbai-embed" in name or "bge-" in name:
+        return "Represent this sentence for searching relevant passages: "
+    if "nomic-embed" in name:
+        return "search_query: "
+    if "e5" in name:
+        return "query: "
+    return ""
+
+
 class OpenAICompatibleEmbedding:
     """Embeddings from any OpenAI-compatible /embeddings endpoint (Docker Model Runner, Ollama, OpenAI)."""
 
     def __init__(self, base_url: str, model: str, api_key: str | None = None,
-                 timeout: float = 60.0, batch_size: int = 32) -> None:
+                 timeout: float = 60.0, batch_size: int = 32, query_prefix: str | None = None) -> None:
         import httpx
 
         self.model_name = model
+        self.query_prefix = query_prefix if query_prefix is not None else _default_query_prefix(model)
         self._url = base_url.rstrip("/") + "/embeddings"
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._client = httpx.AsyncClient(timeout=timeout, headers=headers)
@@ -153,6 +172,9 @@ class OpenAICompatibleEmbedding:
 
     async def probe(self) -> None:
         self._dim = len((await self.embed_texts(["dimension probe"]))[0])
+
+    async def embed_query(self, text: str) -> list[float]:
+        return (await self.embed_texts([self.query_prefix + text]))[0]
 
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         vectors: list[list[float]] = []

@@ -1,11 +1,11 @@
 {
   "summary": {
     "total": 22,
-    "passed": 22,
-    "pass_rate": 1.0,
+    "passed": 20,
+    "pass_rate": 0.9090909090909091,
     "categories": {
       "retrieval": {
-        "passed": 10,
+        "passed": 8,
         "total": 10
       },
       "paraphrase": {
@@ -22,8 +22,8 @@
       }
     },
     "latency_ms": {
-      "p50": 4074.8,
-      "p95": 25858.8
+      "p50": 6521.4,
+      "p95": 24118.1
     }
   },
   "results": [
@@ -31,11 +31,12 @@
       "id": "oom-direct",
       "category": "retrieval",
       "question": "Pods are restarting with exit code 137, what do I do?",
-      "passed": true,
-      "detail": "cited pod_exit_137.md",
+      "passed": false,
+      "detail": "right source but answer is missing ['137']",
+      "answer": "Run the command `kubectl describe pod <pod> -n <ns>` to confirm memory limits, and check `Last State` and `Limits` [1]. \n\nCapture current usage with `kubectl top pod -n <ns>` if metrics-server is available [1]. \n\nIf traffic spike caused the issue, scale replicas temporarily with `kubectl scale deploy/<name> --replicas=<n+2>` [1]. \n\nRaise memory limit cautiously (e.g. +25%) after validating against historical `container_memory_usage_bytes` [1]. \n\nEnable or tighten JVM/Go heap flags if the workload is JVM/Go based [1].",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 25858.8
+      "latency_ms": 24118.1
     },
     {
       "id": "oom-limits",
@@ -43,9 +44,10 @@
       "question": "How do I check the memory limits of an OOMKilled pod?",
       "passed": true,
       "detail": "cited pod_exit_137.md",
+      "answer": "To check the memory limits of an OOMKilled pod, you need to run the command `kubectl describe pod <pod> -n <ns>` and check the `Last State` and `Limits` sections. Specifically, look for the `requests` and `limits` fields in the `Resources` section.",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 8140.9
+      "latency_ms": 8902.1
     },
     {
       "id": "oom-scale",
@@ -53,9 +55,10 @@
       "question": "How do I scale replicas when a traffic spike causes OOMKilled pods?",
       "passed": true,
       "detail": "cited pod_exit_137.md",
+      "answer": "To scale replicas when a traffic spike causes OOMKilled pods, you need to run the command `kubectl scale deploy/<name> --replicas=<n+2>`, where `<n>` is the current number of replicas.\n\n[1] (from \"Pod Exit 137\")",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 11500.7
+      "latency_ms": 7565.6
     },
     {
       "id": "oom-escalate",
@@ -63,9 +66,10 @@
       "question": "When should I escalate OOMKilled pods to platform on-call?",
       "passed": true,
       "detail": "cited pod_exit_137.md",
+      "answer": "You should escalate OOMKilled pods to platform on-call if node pressure or eviction messages appear on multiple pods [1].",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 6110.2
+      "latency_ms": 10017.6
     },
     {
       "id": "redis-ping",
@@ -73,9 +77,10 @@
       "question": "How do I check Redis health?",
       "passed": true,
       "detail": "cited redis_degraded.md",
+      "answer": "To check Redis health, you need to run the command `redis-cli -h <host> ping` and expect the response to be `PONG`.",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 5017.9
+      "latency_ms": 8950.3
     },
     {
       "id": "redis-down",
@@ -83,9 +88,10 @@
       "question": "What happens when Redis is unavailable?",
       "passed": true,
       "detail": "cited redis_degraded.md",
+      "answer": "When Redis is unavailable, OpsMind bypasses cache and serves answers from Qdrant directly, which is slower but correct [1].",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 4232.1
+      "latency_ms": 5688.4
     },
     {
       "id": "redis-postmortem",
@@ -93,9 +99,10 @@
       "question": "What should we review after a Redis cache incident?",
       "passed": true,
       "detail": "cited redis_degraded.md",
+      "answer": "After a Redis cache incident, we should review memory usage and `maxmemory` policy [1].",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 3681.6
+      "latency_ms": 4896.5
     },
     {
       "id": "api-429",
@@ -103,9 +110,10 @@
       "question": "We are getting 429 rate limit errors from the inference API",
       "passed": true,
       "detail": "cited api_rate_limit.md",
+      "answer": "1. Confirm `OPSMIND_HF_API_TOKEN` is valid and not expired [1]. \n\nThis is the first step to resolve the issue of 429 rate limit errors from the inference API.",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 15554.1
+      "latency_ms": 10105.4
     },
     {
       "id": "api-fallback",
@@ -113,19 +121,21 @@
       "question": "What does OpsMind do when the inference API times out?",
       "passed": true,
       "detail": "cited api_rate_limit.md",
+      "answer": "When the inference API times out, OpsMind automatically falls back to extractive answers from retrieved chunks (grounded, no cloud LLM). [1]\n\nThis fallback behavior is part of the OpsMind runbook for handling Hugging Face Inference API rate limit or timeout issues, where it aims to provide shorter but still accurate answers to users.",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 4887.8
+      "latency_ms": 9276.9
     },
     {
       "id": "api-comms",
       "category": "retrieval",
       "question": "What should we tell users during an inference API fallback?",
-      "passed": true,
-      "detail": "cited api_rate_limit.md",
+      "passed": false,
+      "detail": "right source but answer is missing ['citations']",
+      "answer": "We should tell users that answers may be shorter during fallback, as stated in the \"Api Rate Limit\" runbook [1].",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 3872.4
+      "latency_ms": 6962.2
     },
     {
       "id": "oom-para",
@@ -133,9 +143,10 @@
       "question": "my container keeps getting killed for running out of memory",
       "passed": true,
       "detail": "cited pod_exit_137.md",
+      "answer": "1. Run the command `kubectl describe pod <pod> -n <ns>` to check the `Last State` and `Limits` of the pod, as per the steps in [1]. \n\n2. Check if the metrics-server is available by running `kubectl top pod -n <ns>` [1]. If it is, this command will provide information on the current usage of the pod.\n\n3. If the issue is caused by a traffic spike, temporarily scale up the replicas of the deployment as per the steps in [1].\n\n4. Raise the memory limit cautiously, for example, by increasing it by 25%, after validating against historical `container_memory_usage_bytes` [1].\n\n5. Enable or tighten JVM/Go heap flags if the workload is JVM/Go based, as indicated in [3].",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 26434.6
+      "latency_ms": 19950.9
     },
     {
       "id": "oom-para-alert",
@@ -143,9 +154,10 @@
       "question": "what alert should we add to catch memory problems before pods crash?",
       "passed": true,
       "detail": "cited pod_exit_137.md",
+      "answer": "To catch memory problems before pods crash, you should add a Prometheus alert on memory > 85% of limit for 10 minutes [1, 2].",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 3917.5
+      "latency_ms": 6080.6
     },
     {
       "id": "redis-para",
@@ -153,9 +165,10 @@
       "question": "cache hit ratio dropped and latency went up in grafana",
       "passed": true,
       "detail": "cited redis_degraded.md",
+      "answer": "The cache hit ratio dropped and latency went up in Grafana, indicating a potential issue with the Redis cache [1]. \n\nTo troubleshoot this issue, follow the steps outlined in the Redis unavailable or cache degraded runbook:\n\n1. Check Redis health: `redis-cli -h <host> ping` expect `PONG` [1].\n2. Verify Docker/K8s service endpoints for the Redis service name.\n3. If single instance failed, restart the pod/container and confirm persistent volume is mounted.\n4. Bypass cache and serve answers from Qdrant directly (slower but correct) [1].\n5. Page if error rate exceeds SLO for more than 10 minutes [1].\n\nIt is not stated in the document whether the cache hit ratio dropped and latency went up in Grafana is related to a specific metric or threshold, such as the `maxmemory` policy or memory usage [1].",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 22586.7
+      "latency_ms": 30883.0
     },
     {
       "id": "api-para",
@@ -163,9 +176,10 @@
       "question": "hugging face token expired, answers got shorter",
       "passed": true,
       "detail": "cited api_rate_limit.md",
+      "answer": "The issue is likely due to the OpsMind falling back to extractive answers from retrieved chunks, as stated in [1]. \n\nTo resolve this, confirm that `OPSMIND_HF_API_TOKEN` is valid and not expired, as stated in [1]. If the token is valid, try reducing concurrent requests or enabling caching (Redis query TTL) to improve performance.\n\nAdditionally, since the token has expired, it may be necessary to set `OPSMIND_ENABLE_LOCAL_LLM=true` for on-box generation (requires GPU/CPU resources) to generate answers locally, as mentioned in [1].",
       "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 12819.1
+      "latency_ms": 18046.3
     },
     {
       "id": "hello",
@@ -173,9 +187,10 @@
       "question": "Hello",
       "passed": true,
       "detail": "model=smalltalk",
+      "answer": "Hi! I'm **OpsMind**, an assistant that answers questions from your uploaded documents and always shows where each answer came from.\n\nI can answer from these documents:\n- Api Rate Limit\n- Pod Exit 137\n- Redis Degraded\n- Venkat Chidambaram T Resume\n\nWhat would you like to know?",
       "model": "smalltalk",
       "cache_hit": false,
-      "latency_ms": 19.6
+      "latency_ms": 27.7
     },
     {
       "id": "good-morning",
@@ -183,9 +198,10 @@
       "question": "Good morning!",
       "passed": true,
       "detail": "model=smalltalk",
+      "answer": "Hi! I'm **OpsMind**, an assistant that answers questions from your uploaded documents and always shows where each answer came from.\n\nI can answer from these documents:\n- Api Rate Limit\n- Pod Exit 137\n- Redis Degraded\n- Venkat Chidambaram T Resume\n\nWhat would you like to know?",
       "model": "smalltalk",
       "cache_hit": false,
-      "latency_ms": 25.8
+      "latency_ms": 26.8
     },
     {
       "id": "thanks",
@@ -193,9 +209,10 @@
       "question": "thank you",
       "passed": true,
       "detail": "model=smalltalk",
+      "answer": "You're welcome! Ask me anything else about your documents.",
       "model": "smalltalk",
       "cache_hit": false,
-      "latency_ms": 17.7
+      "latency_ms": 26.4
     },
     {
       "id": "help",
@@ -203,9 +220,10 @@
       "question": "what can you do?",
       "passed": true,
       "detail": "model=smalltalk",
+      "answer": "Ask me a question in plain English and I'll search your uploaded documents, pick the most relevant passages, and answer only from them \u2014 with sources. If the documents don't cover it, I'll say so instead of guessing.\n\nI can answer from these documents:\n- Api Rate Limit\n- Pod Exit 137\n- Redis Degraded\n- Venkat Chidambaram T Resume",
       "model": "smalltalk",
       "cache_hit": false,
-      "latency_ms": 15.5
+      "latency_ms": 43.4
     },
     {
       "id": "pizza",
@@ -213,9 +231,10 @@
       "question": "What is the best pizza recipe?",
       "passed": true,
       "detail": "refused",
+      "answer": "I couldn't find that in the uploaded documents, so I'd rather not guess. Try rephrasing with specific terms, or upload a document that covers it in the **Documents** tab.",
       "model": "none",
       "cache_hit": false,
-      "latency_ms": 458.2
+      "latency_ms": 405.4
     },
     {
       "id": "capital",
@@ -223,9 +242,10 @@
       "question": "What is the capital of France?",
       "passed": true,
       "detail": "refused",
+      "answer": "I couldn't find that in the uploaded documents, so I'd rather not guess. Try rephrasing with specific terms, or upload a document that covers it in the **Documents** tab.",
       "model": "none",
       "cache_hit": false,
-      "latency_ms": 213.6
+      "latency_ms": 158.5
     },
     {
       "id": "stocks",
@@ -233,9 +253,10 @@
       "question": "Should I buy Tesla stock this week?",
       "passed": true,
       "detail": "refused",
+      "answer": "I couldn't find that in the uploaded documents, so I'd rather not guess. Try rephrasing with specific terms, or upload a document that covers it in the **Documents** tab.",
       "model": "none",
       "cache_hit": false,
-      "latency_ms": 202.1
+      "latency_ms": 146.5
     },
     {
       "id": "football",
@@ -243,9 +264,10 @@
       "question": "Who won the football world cup in 2018?",
       "passed": true,
       "detail": "refused",
+      "answer": "I couldn't find that in the uploaded documents, so I'd rather not guess. Try rephrasing with specific terms, or upload a document that covers it in the **Documents** tab.",
       "model": "none",
       "cache_hit": false,
-      "latency_ms": 194.9
+      "latency_ms": 139.3
     }
   ]
 }

@@ -8,6 +8,8 @@ from app.config import get_settings
 from app.deps import lifespan
 from app.health import router as health_router
 from app.middleware import RequestContextMiddleware
+from app.routes import alerts as alerts_routes
+from app.routes import conversations as conversations_routes
 from app.routes import documents as documents_routes
 from app.routes import ingest as ingest_routes
 from app.routes import ops as ops_routes
@@ -58,9 +60,13 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(ops_routes.router)
     app.include_router(ops_routes.protected_router, dependencies=protected)
+    # Alertmanager cannot send an API key; the webhook checks its own bearer token instead.
+    app.include_router(alerts_routes.router)
+    app.include_router(alerts_routes.protected_router, dependencies=protected)
     app.include_router(ingest_routes.router, dependencies=protected)
     app.include_router(query_routes.router, dependencies=protected)
     app.include_router(documents_routes.router, dependencies=protected)
+    app.include_router(conversations_routes.router, dependencies=protected)
     return app
 
 

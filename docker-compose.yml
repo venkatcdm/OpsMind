@@ -53,16 +53,16 @@ services:
   ui:
     profiles: [app]
     image: opsmind:latest
-    command: ["python", "-m", "ui.gradio_app"]
+    command: ["streamlit", "run", "ui/streamlit_app.py", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true", "--browser.gatherUsageStats=false"]
     ports:
-      - "7860:7860"
+      - "8501:8501"
     env_file:
       - path: .env
         required: false
     environment:
       OPSMIND_API_BASE_URL: http://api:8000
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860', timeout=4)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4)"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -91,6 +91,8 @@ services:
       - "9093:9093"
     volumes:
       - ./ops/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
 
   grafana:
