@@ -26,9 +26,25 @@ groups:
           summary: More than 30% of questions get no answer — knowledge base gap
 
       - alert: OpsMindLlmFallbackSurge
-        expr: rate(opsmind_llm_fallback_total[15m]) / clamp_min(rate(opsmind_cache_misses_total[15m]), 0.001) > 0.2
+        expr: rate(opsmind_llm_fallback_total{reason="llm_error"}[15m]) / clamp_min(rate(opsmind_cache_misses_total[15m]), 0.001) > 0.2
         for: 15m
         labels:
           severity: ticket
         annotations:
-          summary: More than 20% of answers fell back from the cloud LLM
+          summary: More than 20% of LLM calls are failing — answers degraded to extractive
+
+      - alert: OpsMindServerErrors
+        expr: sum(rate(opsmind_unhandled_errors_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: OpsMind is returning unhandled 500 errors
+
+      - alert: OpsMindAuthFailureSpike
+        expr: sum(rate(opsmind_auth_failures_total[5m])) * 60 > 30
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: More than 30 rejected API keys per minute — misconfigured client or key guessing

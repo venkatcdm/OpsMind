@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import html
 import os
 
 import gradio as gr
 import httpx
 
-API_BASE = os.getenv("OPSMIND_API_BASE_URL", "http://127.0.0.1:8000")
+from app.config import get_settings
+
+SETTINGS = get_settings()
+API_BASE = SETTINGS.api_base_url
+API_KEY = SETTINGS.api_key
 GRAFANA_URL = os.getenv("OPSMIND_GRAFANA_URL", "http://localhost:3000")
 PROMETHEUS_URL = os.getenv("OPSMIND_PROMETHEUS_URL", "http://localhost:9090")
 
@@ -39,7 +44,24 @@ CSS = """
 
 
 def _client(timeout: float = 120.0) -> httpx.Client:
-    return httpx.Client(base_url=API_BASE, timeout=timeout)
+    headers = {"X-API-Key": API_KEY} if API_KEY else {}
+    return httpx.Client(base_url=API_BASE, timeout=timeout, headers=headers)
+
+
+def _api_error(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if code == 401:
+            return "The API rejected the UI's key — set `OPSMIND_API_KEY` to one of `OPSMIND_API_KEYS`."
+        if code == 429:
+            return "Too many requests — please wait a minute and try again."
+        try:
+            return exc.response.json().get("detail", str(exc))
+        except ValueError:
+            return str(exc)
+    if isinstance(exc, httpx.ConnectError):
+        return f"Cannot reach the API at `{API_BASE}`."
+    return str(exc)
 
 
 def _fetch_summary() -> dict | None:
@@ -87,13 +109,10 @@ def ask(question: str) -> str:
     try:
         with _client() as client:
             response = client.post("/query", json={"question": question})
-            if response.status_code >= 400:
-                return f"**The API returned an error ({response.status_code}).**\n\n```\n{response.text[:600]}\n```"
+            response.raise_for_status()
             result = response.json()
-    except httpx.ConnectError:
-        return f"**Cannot reach the API** at `{API_BASE}`. Start it with `python -m app.main`."
     except Exception as exc:  # noqa: BLE001
-        return f"**Request failed:** {exc}"
+        return f"**Request failed:** {_api_error(exc)}"
 
     answer = result.get("answer") or "(empty answer)"
     model = result.get("model")
@@ -133,9 +152,9 @@ def send_feedback(last_question: str, vote: str) -> str:
     try:
         with _client(15.0) as client:
             client.post("/feedback", json={"question": last_question, "vote": vote}).raise_for_status()
-        return "Thanks — feedback recorded." if vote == "up" else "Thanks — we'll use this to improve the runbooks."
+        return "Thanks — feedback recorded." if vote == "up" else "Thanks — we'll use this to improve answers."
     except Exception as exc:  # noqa: BLE001
-        return f"Could not send feedback: {exc}"
+        return f"Could not send feedback: {_api_error(exc)}"
 
 
 # ---------- Knowledge base ----------
@@ -165,7 +184,7 @@ def upload_files(file_paths) -> str:
             parts.append("\n\nDetails: " + "; ".join(r["errors"]))
         return " ".join(parts)
     except Exception as exc:  # noqa: BLE001
-        return f"Upload failed: {exc}"
+        return f"Upload failed: {_api_error(exc)}"
     finally:
         for h in handles:
             h.close()
@@ -182,7 +201,48 @@ def resync_seed() -> str:
             f"{r.get('skipped_documents', 0)} unchanged document(s) skipped."
         )
     except Exception as exc:  # noqa: BLE001
-        return f"Sync failed: {exc}"
+        return f"Sync failed: {_api_error(exc)}"
+
+
+def _documents() -> list[dict]:
+    with _client(30.0) as client:
+        response = client.get("/documents")
+        response.raise_for_status()
+        return response.json()["documents"]
+
+
+def documents_view():
+    """Table of indexed documents plus the choices for the delete dropdown."""
+    try:
+        docs = _documents()
+    except Exception as exc:  # noqa: BLE001
+        return f"Could not load documents: {_api_error(exc)}", gr.update(choices=[], value=None)
+    if not docs:
+        return "No documents indexed yet.", gr.update(choices=[], value=None)
+    rows = "".join(
+        f"<tr><td>{html.escape(str(d['title']))}</td><td>{html.escape(str(d['source']))}</td>"
+        f"<td>{d['chunks']}</td></tr>"
+        for d in docs
+    )
+    table = (
+        '<table class="om-table"><tr><th>Document</th><th>Source</th><th>Chunks</th></tr>'
+        + rows + "</table>"
+    )
+    choices = [(f"{d['title']} ({d['source']})", d["doc_id"]) for d in docs]
+    return table, gr.update(choices=choices, value=None)
+
+
+def delete_document(doc_id: str | None) -> str:
+    if not doc_id:
+        return "Pick a document to delete first."
+    try:
+        with _client(30.0) as client:
+            response = client.delete(f"/documents/{doc_id}")
+            response.raise_for_status()
+            r = response.json()
+        return f"Deleted **{r['title']}** ({r['chunks']} chunks). It will no longer be used in answers."
+    except Exception as exc:  # noqa: BLE001
+        return f"Delete failed: {_api_error(exc)}"
 
 
 def sources_table() -> str:
@@ -316,9 +376,19 @@ def build_ui() -> gr.Blocks:
                     seed_btn = gr.Button("Re-sync sample documents")
                     refresh_src = gr.Button("Refresh sources")
                 kb_out = gr.Markdown()
-                upload_btn.click(upload_files, files, kb_out).then(sources_table, None, sources)
-                seed_btn.click(resync_seed, None, kb_out).then(sources_table, None, sources)
-                refresh_src.click(sources_table, None, sources)
+                gr.Markdown("### Indexed documents")
+                docs_table = gr.HTML()
+                with gr.Row():
+                    doc_pick = gr.Dropdown(label="Remove a document", choices=[], scale=4)
+                    delete_btn = gr.Button("Delete", variant="stop", scale=1)
+                upload_btn.click(upload_files, files, kb_out).then(sources_table, None, sources).then(
+                    documents_view, None, [docs_table, doc_pick])
+                seed_btn.click(resync_seed, None, kb_out).then(sources_table, None, sources).then(
+                    documents_view, None, [docs_table, doc_pick])
+                refresh_src.click(sources_table, None, sources).then(
+                    documents_view, None, [docs_table, doc_pick])
+                delete_btn.click(delete_document, doc_pick, kb_out).then(
+                    documents_view, None, [docs_table, doc_pick])
 
             with gr.Tab("3 · Monitoring"):
                 gr.Markdown(
@@ -330,7 +400,7 @@ def build_ui() -> gr.Blocks:
                 latency = gr.HTML()
                 gr.Markdown(
                     "### Full dashboards\n"
-                    f"- **Grafana dashboard** (charts over time): [{GRAFANA_URL}]({GRAFANA_URL}) — login `admin` / `admin` if asked\n"
+                    f"- **Grafana dashboard** (charts over time): [{GRAFANA_URL}]({GRAFANA_URL}) — viewing needs no login\n"
                     f"- **Prometheus** (raw metrics and alert rules): [{PROMETHEUS_URL}/alerts]({PROMETHEUS_URL}/alerts)\n"
                     f"- **Raw metrics endpoint**: [{API_BASE}/metrics]({API_BASE}/metrics)\n"
                     f"- **API documentation**: [{API_BASE}/docs]({API_BASE}/docs)"
@@ -364,18 +434,20 @@ def build_ui() -> gr.Blocks:
         timer.tick(monitoring_view, None, [cards, latency])
         timer.tick(status_bar, None, status)
         demo.load(monitoring_view, None, [cards, latency])
+        demo.load(documents_view, None, [docs_table, doc_pick])
 
     return demo
 
 
 def main() -> None:
-    from app.config import get_settings
-
-    settings = get_settings()
+    auth = None
+    if SETTINGS.ui_username and SETTINGS.ui_password:
+        auth = (SETTINGS.ui_username, SETTINGS.ui_password)
     build_ui().launch(
-        server_name="127.0.0.1",
-        server_port=settings.ui_port,
+        server_name=os.getenv("OPSMIND_UI_HOST", "127.0.0.1"),
+        server_port=SETTINGS.ui_port,
         share=False,
+        auth=auth,
         css=CSS,
         theme=gr.themes.Soft(),
     )

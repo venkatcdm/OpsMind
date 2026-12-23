@@ -9,6 +9,7 @@ from app.health import _check_qdrant, _check_redis
 from app.rag.llm import llm_configured
 
 router = APIRouter(tags=["ops"])
+protected_router = APIRouter(tags=["ops"])
 
 
 @router.get("/metrics")
@@ -63,7 +64,7 @@ def _metric_snapshot() -> dict[str, Any]:
     }
 
 
-@router.get("/ops/summary")
+@protected_router.get("/ops/summary")
 async def ops_summary(request: Request):
     state = get_app_state(request)
     redis_ok, redis_err = await _check_redis(state.redis)
@@ -72,7 +73,7 @@ async def ops_summary(request: Request):
     chunks = None
     if qdrant_ok and state.qdrant is not None:
         try:
-            info = await state.qdrant.count(state.settings.qdrant_collection, exact=True)
+            info = await state.qdrant.count(state.ingest.store.collection, exact=True)
             chunks = info.count
         except Exception:  # noqa: BLE001
             chunks = None
@@ -90,5 +91,9 @@ async def ops_summary(request: Request):
         "answer_mode": (
             f"LLM ({state.settings.llm_model})" if llm_configured(state.settings) else "extractive (no LLM key)"
         ),
-        "embedding_backend": type(state.embedder).__name__ if state.embedder else None,
+        "embedding_backend": (
+            getattr(state.embedder, "model_name", None) or type(state.embedder).__name__
+            if state.embedder else None
+        ),
+        "auth_enabled": bool(state.settings.api_key_set),
     }

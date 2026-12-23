@@ -1,8 +1,18 @@
+import re
 import uuid
 from datetime import datetime
 
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.http import models as qm
+
+
+def collection_for(base: str, embedder) -> str:
+    """Vectors from different models can't share a collection; the offline embedder keeps the base name."""
+    model = getattr(embedder, "model_name", None)
+    if model is None:
+        return base
+    slug = re.sub(r"[^a-z0-9]+", "_", model.lower()).strip("_")
+    return f"{base}__{slug}"
 
 
 def _point_id(chunk_id: str) -> str:
@@ -77,6 +87,36 @@ class VectorStore:
         except Exception:  # noqa: BLE001
             return []
         return sorted({p.payload.get("title") for p in points if p.payload and p.payload.get("title")})
+
+    async def list_documents(self) -> list[dict]:
+        """One row per document with its chunk count, paging through the whole collection."""
+        docs: dict[str, dict] = {}
+        offset = None
+        while True:
+            points, offset = await self.client.scroll(
+                collection_name=self.collection,
+                limit=512,
+                offset=offset,
+                with_payload=["doc_id", "title", "source", "url", "updated_at"],
+                with_vectors=False,
+            )
+            for p in points:
+                payload = p.payload or {}
+                doc_id = payload.get("doc_id")
+                if not doc_id:
+                    continue
+                row = docs.setdefault(doc_id, {
+                    "doc_id": doc_id,
+                    "title": payload.get("title"),
+                    "source": payload.get("source"),
+                    "url": payload.get("url"),
+                    "updated_at": payload.get("updated_at"),
+                    "chunks": 0,
+                })
+                row["chunks"] += 1
+            if offset is None:
+                break
+        return sorted(docs.values(), key=lambda d: (d["title"] or "").lower())
 
     async def search(self, vector: list[float], top_k: int, source: str | None = None) -> list[dict]:
         query_filter = None

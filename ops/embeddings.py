@@ -131,8 +131,45 @@ class CrossEncoderReranker:
         return await loop.run_in_executor(None, self.rerank_sync, query, texts)
 
 
+class OpenAICompatibleEmbedding:
+    """Embeddings from any OpenAI-compatible /embeddings endpoint (Docker Model Runner, Ollama, OpenAI)."""
+
+    def __init__(self, base_url: str, model: str, api_key: str | None = None,
+                 timeout: float = 60.0, batch_size: int = 32) -> None:
+        import httpx
+
+        self.model_name = model
+        self._url = base_url.rstrip("/") + "/embeddings"
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self._client = httpx.AsyncClient(timeout=timeout, headers=headers)
+        self._batch_size = batch_size
+        self._dim: int | None = None
+
+    @property
+    def vector_size(self) -> int:
+        if self._dim is None:
+            raise RuntimeError("call probe() before using the embedder")
+        return self._dim
+
+    async def probe(self) -> None:
+        self._dim = len((await self.embed_texts(["dimension probe"]))[0])
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for i in range(0, len(texts), self._batch_size):
+            batch = texts[i : i + self._batch_size]
+            response = await self._client.post(self._url, json={"model": self.model_name, "input": batch})
+            response.raise_for_status()
+            data = sorted(response.json()["data"], key=lambda d: d["index"])
+            for item in data:
+                vec = np.asarray(item["embedding"], dtype=np.float32)
+                norm = float(np.linalg.norm(vec))
+                vectors.append((vec / norm if norm > 0 else vec).tolist())
+        return vectors
+
+
 # Public aliases used by the rest of the app
-EmbeddingModel = HashingEmbeddingModel | SentenceTransformerEmbedding
+EmbeddingModel = HashingEmbeddingModel | SentenceTransformerEmbedding | OpenAICompatibleEmbedding
 RerankerModel = LexicalReranker | CrossEncoderReranker
 
 
@@ -172,7 +209,9 @@ def get_embedder(model_name: str, force_hashing: bool = False) -> EmbeddingModel
 
 
 @lru_cache
-def get_reranker(model_name: str, force_lexical: bool = False) -> RerankerModel:
+def get_reranker(model_name: str, force_lexical: bool = False, disabled: bool = False) -> RerankerModel | None:
+    if disabled:
+        return None
     if force_lexical:
         return LexicalReranker()
     loaded = _try_cross_encoder(model_name)

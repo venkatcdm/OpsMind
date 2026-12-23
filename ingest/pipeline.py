@@ -10,7 +10,7 @@ from ingest.chunking import chunk_document
 from ingest.connectors.base import Connector
 from ingest.hashing import content_hash
 from ingest.models import Document
-from ingest.vector_store import VectorStore
+from ingest.vector_store import VectorStore, collection_for
 from ops.embeddings import EmbeddingModel
 
 logger = logging.getLogger(__name__)
@@ -27,13 +27,22 @@ class IngestPipeline:
         self.settings = settings
         self.redis = redis_client
         self.embedder = embedder
-        self.store = VectorStore(qdrant, settings.qdrant_collection, embedder.vector_size)
+        self.store = VectorStore(
+            qdrant, collection_for(settings.qdrant_collection, embedder), embedder.vector_size
+        )
 
     async def ensure_ready(self) -> None:
         await self.store.ensure_collection()
 
     def _hash_key(self, source: str, doc_id: str) -> str:
-        return f"opsmind:ingest:hash:{source}:{doc_id}"
+        prefix = "opsmind:ingest:hash"
+        if self.store.collection != self.settings.qdrant_collection:
+            prefix += f":{self.store.collection}"
+        return f"{prefix}:{source}:{doc_id}"
+
+    async def remove_document(self, doc_id: str, source: str) -> None:
+        await self.store.delete_document_chunks(doc_id)
+        await self.redis.delete(self._hash_key(source, doc_id))
 
     async def ingest_documents(self, documents: list[Document]) -> dict[str, Any]:
         ingested = 0

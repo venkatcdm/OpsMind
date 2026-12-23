@@ -2,7 +2,7 @@ import tempfile
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, File, Request, UploadFile
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
 from app.config import get_settings
 from app.deps import get_app_state
@@ -11,6 +11,7 @@ from ingest.connectors.google_drive import GoogleDriveConnector
 from ingest.connectors.local import LocalConnector
 from ingest.connectors.seed import SeedConnector
 from ingest.connectors.sharepoint import SharePointConnector
+from ingest.parse import SUPPORTED_SUFFIXES
 from ops.metrics import INGEST_DOCS
 
 router = APIRouter(prefix="/ingest", tags=["ingest"])
@@ -63,19 +64,33 @@ async def ingest_local(
     files: Annotated[list[UploadFile], File(...)],
 ):
     state = get_app_state(request)
+    settings = state.settings
+    if len(files) > settings.max_upload_files:
+        raise HTTPException(413, f"Too many files: at most {settings.max_upload_files} per upload")
+    max_bytes = settings.max_upload_mb * 1024 * 1024
     paths: list[Path] = []
+    rejected: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         for upload in files:
-            dest = tmp_path / (upload.filename or "upload.txt")
-            dest.write_bytes(await upload.read())
+            name = Path(upload.filename or "upload.txt").name
+            if Path(name).suffix.lower() not in SUPPORTED_SUFFIXES:
+                rejected.append(f"{name}: unsupported file type")
+                continue
+            data = await upload.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                rejected.append(f"{name}: larger than {settings.max_upload_mb} MB")
+                continue
+            dest = tmp_path / name
+            dest.write_bytes(data)
             paths.append(dest)
         connector = LocalConnector(paths)
         documents = await connector.list_documents()
         result = await state.ingest.ingest_documents(documents)
-        if connector.errors:
-            result["failed_documents"] += len(connector.errors)
-            result["errors"] = connector.errors + result["errors"]
+        problems = rejected + connector.errors
+        if problems:
+            result["failed_documents"] += len(problems)
+            result["errors"] = problems + result["errors"]
         result["connector"] = "local"
         result["status"] = "ok"
     INGEST_DOCS.labels(source="local", status="ok").inc()

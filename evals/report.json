@@ -1,15 +1,15 @@
 {
   "summary": {
     "total": 22,
-    "passed": 20,
-    "pass_rate": 0.9090909090909091,
+    "passed": 22,
+    "pass_rate": 1.0,
     "categories": {
       "retrieval": {
-        "passed": 9,
+        "passed": 10,
         "total": 10
       },
       "paraphrase": {
-        "passed": 3,
+        "passed": 4,
         "total": 4
       },
       "smalltalk": {
@@ -22,8 +22,8 @@
       }
     },
     "latency_ms": {
-      "p50": 26.8,
-      "p95": 32.5
+      "p50": 4074.8,
+      "p95": 25858.8
     }
   },
   "results": [
@@ -33,9 +33,9 @@
       "question": "Pods are restarting with exit code 137, what do I do?",
       "passed": true,
       "detail": "cited pod_exit_137.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 37.0
+      "latency_ms": 25858.8
     },
     {
       "id": "oom-limits",
@@ -43,9 +43,9 @@
       "question": "How do I check the memory limits of an OOMKilled pod?",
       "passed": true,
       "detail": "cited pod_exit_137.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 27.8
+      "latency_ms": 8140.9
     },
     {
       "id": "oom-scale",
@@ -53,9 +53,9 @@
       "question": "How do I scale replicas when a traffic spike causes OOMKilled pods?",
       "passed": true,
       "detail": "cited pod_exit_137.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 26.7
+      "latency_ms": 11500.7
     },
     {
       "id": "oom-escalate",
@@ -63,9 +63,9 @@
       "question": "When should I escalate OOMKilled pods to platform on-call?",
       "passed": true,
       "detail": "cited pod_exit_137.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 26.8
+      "latency_ms": 6110.2
     },
     {
       "id": "redis-ping",
@@ -73,9 +73,9 @@
       "question": "How do I check Redis health?",
       "passed": true,
       "detail": "cited redis_degraded.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 32.5
+      "latency_ms": 5017.9
     },
     {
       "id": "redis-down",
@@ -83,19 +83,19 @@
       "question": "What happens when Redis is unavailable?",
       "passed": true,
       "detail": "cited redis_degraded.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 25.9
+      "latency_ms": 4232.1
     },
     {
       "id": "redis-postmortem",
       "category": "retrieval",
       "question": "What should we review after a Redis cache incident?",
-      "passed": false,
-      "detail": "right source but answer is missing ['maxmemory']",
-      "model": "extractive",
+      "passed": true,
+      "detail": "cited redis_degraded.md",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 25.7
+      "latency_ms": 3681.6
     },
     {
       "id": "api-429",
@@ -103,9 +103,9 @@
       "question": "We are getting 429 rate limit errors from the inference API",
       "passed": true,
       "detail": "cited api_rate_limit.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 27.0
+      "latency_ms": 15554.1
     },
     {
       "id": "api-fallback",
@@ -113,9 +113,9 @@
       "question": "What does OpsMind do when the inference API times out?",
       "passed": true,
       "detail": "cited api_rate_limit.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 28.1
+      "latency_ms": 4887.8
     },
     {
       "id": "api-comms",
@@ -123,19 +123,19 @@
       "question": "What should we tell users during an inference API fallback?",
       "passed": true,
       "detail": "cited api_rate_limit.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 30.4
+      "latency_ms": 3872.4
     },
     {
       "id": "oom-para",
       "category": "paraphrase",
       "question": "my container keeps getting killed for running out of memory",
-      "passed": false,
-      "detail": "expected pod_exit_137.md, cited nothing (model=none)",
-      "model": "none",
+      "passed": true,
+      "detail": "cited pod_exit_137.md",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 27.3
+      "latency_ms": 26434.6
     },
     {
       "id": "oom-para-alert",
@@ -143,9 +143,9 @@
       "question": "what alert should we add to catch memory problems before pods crash?",
       "passed": true,
       "detail": "cited pod_exit_137.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 30.1
+      "latency_ms": 3917.5
     },
     {
       "id": "redis-para",
@@ -153,9 +153,9 @@
       "question": "cache hit ratio dropped and latency went up in grafana",
       "passed": true,
       "detail": "cited redis_degraded.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 28.5
+      "latency_ms": 22586.7
     },
     {
       "id": "api-para",
@@ -163,9 +163,9 @@
       "question": "hugging face token expired, answers got shorter",
       "passed": true,
       "detail": "cited api_rate_limit.md",
-      "model": "extractive",
+      "model": "llm:ai/llama3.2",
       "cache_hit": false,
-      "latency_ms": 28.4
+      "latency_ms": 12819.1
     },
     {
       "id": "hello",
@@ -175,7 +175,7 @@
       "detail": "model=smalltalk",
       "model": "smalltalk",
       "cache_hit": false,
-      "latency_ms": 24.6
+      "latency_ms": 19.6
     },
     {
       "id": "good-morning",
@@ -185,7 +185,7 @@
       "detail": "model=smalltalk",
       "model": "smalltalk",
       "cache_hit": false,
-      "latency_ms": 19.0
+      "latency_ms": 25.8
     },
     {
       "id": "thanks",
@@ -195,7 +195,7 @@
       "detail": "model=smalltalk",
       "model": "smalltalk",
       "cache_hit": false,
-      "latency_ms": 19.2
+      "latency_ms": 17.7
     },
     {
       "id": "help",
@@ -205,7 +205,7 @@
       "detail": "model=smalltalk",
       "model": "smalltalk",
       "cache_hit": false,
-      "latency_ms": 18.7
+      "latency_ms": 15.5
     },
     {
       "id": "pizza",
@@ -215,7 +215,7 @@
       "detail": "refused",
       "model": "none",
       "cache_hit": false,
-      "latency_ms": 24.3
+      "latency_ms": 458.2
     },
     {
       "id": "capital",
@@ -225,7 +225,7 @@
       "detail": "refused",
       "model": "none",
       "cache_hit": false,
-      "latency_ms": 24.4
+      "latency_ms": 213.6
     },
     {
       "id": "stocks",
@@ -235,7 +235,7 @@
       "detail": "refused",
       "model": "none",
       "cache_hit": false,
-      "latency_ms": 23.6
+      "latency_ms": 202.1
     },
     {
       "id": "football",
@@ -245,7 +245,7 @@
       "detail": "refused",
       "model": "none",
       "cache_hit": false,
-      "latency_ms": 24.0
+      "latency_ms": 194.9
     }
   ]
 }

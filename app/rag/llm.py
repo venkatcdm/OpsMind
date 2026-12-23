@@ -23,11 +23,25 @@ SYSTEM_PROMPT = (
 )
 
 
+def _llm_key(settings: Settings) -> str | None:
+    """The HF token is only ever sent to Hugging Face, never to other providers."""
+    if settings.llm_api_key:
+        return settings.llm_api_key
+    host = urlparse(settings.llm_base_url).hostname or ""
+    if settings.hf_api_token and host.endswith("huggingface.co"):
+        return settings.hf_api_token
+    return None
+
+
+def _is_local(settings: Settings) -> bool:
+    host = urlparse(settings.llm_base_url).hostname or ""
+    return host in {"localhost", "127.0.0.1", "host.docker.internal", "model-runner.docker.internal"}
+
+
 def llm_configured(settings: Settings) -> bool:
     if not settings.llm_base_url:
         return False
-    host = urlparse(settings.llm_base_url).hostname or ""
-    return bool(settings.llm_api_key or settings.hf_api_token) or host in {"localhost", "127.0.0.1"}
+    return bool(_llm_key(settings)) or _is_local(settings)
 
 
 async def generate_answer(
@@ -48,8 +62,8 @@ async def _chat_completion(settings: Settings, question: str, chunks: list[dict]
     context = "\n\n".join(
         f"[{i}] {c.get('title')}\n{c.get('text')}" for i, c in enumerate(chunks, start=1)
     )
-    key = settings.llm_api_key or settings.hf_api_token or "local"
-    headers = {"Authorization": f"Bearer {key}", "api-key": key}
+    key = _llm_key(settings)
+    headers = {"Authorization": f"Bearer {key}", "api-key": key} if key else {}
     payload = {
         "model": settings.llm_model,
         "temperature": 0.2,

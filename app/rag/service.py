@@ -10,7 +10,7 @@ from qdrant_client import AsyncQdrantClient
 from app.config import Settings
 from app.rag import smalltalk
 from app.rag.llm import generate_answer
-from ingest.vector_store import VectorStore
+from ingest.vector_store import VectorStore, collection_for
 from ops.embeddings import EmbeddingModel, LexicalReranker, RerankerModel
 from ops.metrics import (
     CACHE_HITS,
@@ -36,7 +36,8 @@ def _keyword_boost(query: str, hits: list[dict]) -> list[dict]:
         text = hit.get("text", "").lower()
         overlap = sum(1 for t in terms if t in text)
         hit = dict(hit)
-        hit["score"] = float(hit.get("score", 0)) + (0.05 * overlap)
+        hit["vector_score"] = float(hit.get("score", 0))
+        hit["score"] = hit["vector_score"] + (0.05 * overlap)
         boosted.append(hit)
     boosted.sort(key=lambda h: h["score"], reverse=True)
     return boosted
@@ -55,7 +56,9 @@ class RagService:
         self.redis = redis_client
         self.embedder = embedder
         self.reranker = reranker
-        self.store = VectorStore(qdrant, settings.qdrant_collection, embedder.vector_size)
+        self.store = VectorStore(
+            qdrant, collection_for(settings.qdrant_collection, embedder), embedder.vector_size
+        )
 
     def _no_answer(self, top_score: float, t0: float) -> dict[str, Any]:
         NO_ANSWER.inc()
@@ -119,13 +122,14 @@ class RagService:
         if not hits or top_score < self.settings.retrieval_score_threshold:
             return self._no_answer(top_score, t0)
 
-        rerank_t = time.perf_counter()
-        texts = [h["text"] for h in hits[: self.settings.retrieval_top_k]]
-        scores = await self.reranker.rerank(question, texts)
-        for hit, score in zip(hits[: len(scores)], scores, strict=False):
-            hit["rerank_score"] = score
-        hits.sort(key=lambda h: h.get("rerank_score", h["score"]), reverse=True)
-        REQUEST_LATENCY.labels(stage="rerank").observe(time.perf_counter() - rerank_t)
+        if self.reranker is not None:
+            rerank_t = time.perf_counter()
+            texts = [h["text"] for h in hits[: self.settings.retrieval_top_k]]
+            scores = await self.reranker.rerank(question, texts)
+            for hit, score in zip(hits[: len(scores)], scores, strict=False):
+                hit["rerank_score"] = score
+            hits.sort(key=lambda h: h.get("rerank_score", h["score"]), reverse=True)
+            REQUEST_LATENCY.labels(stage="rerank").observe(time.perf_counter() - rerank_t)
 
         # Lexical scores are the share of question terms found in a chunk (0..1);
         # cross-encoder scores use a different scale, so only gate on lexical.
@@ -134,6 +138,10 @@ class RagService:
             hits = [h for h in hits if h.get("rerank_score", 0.0) >= min_rel]
             if not hits:
                 return self._no_answer(top_score, t0)
+        elif self.reranker is None:
+            best = max(h["vector_score"] for h in hits)
+            floor = max(self.settings.retrieval_score_threshold, best - self.settings.relevance_margin)
+            hits = [h for h in hits if h["vector_score"] >= floor]
         top_chunks = hits[: self.settings.rerank_top_k]
 
         llm_t = time.perf_counter()

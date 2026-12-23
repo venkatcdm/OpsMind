@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.deps import get_app_state
@@ -13,7 +13,7 @@ class QueryRequest(BaseModel):
 
 
 class FeedbackRequest(BaseModel):
-    question: str
+    question: str = Field(max_length=2000)
     vote: str = Field(pattern="^(up|down)$")
 
 
@@ -22,7 +22,7 @@ async def query(body: QueryRequest, request: Request):
     state = get_app_state(request)
     if state.rag is None:
         REQUESTS_TOTAL.labels(endpoint="query", status="503").inc()
-        return {"error": "RAG not initialized"}
+        raise HTTPException(status_code=503, detail="Service is still starting, try again shortly")
     result = await state.rag.query(body.question, source=body.source)
     REQUESTS_TOTAL.labels(endpoint="query", status="200").inc()
     return result

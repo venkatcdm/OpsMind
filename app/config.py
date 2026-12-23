@@ -37,20 +37,35 @@ class Settings(BaseSettings):
     llm_api_key: str | None = None
     llm_model: str = "Qwen/Qwen2.5-7B-Instruct"
     llm_timeout_seconds: float = 30.0
-    # auto | hashing | sentence_transformers
+    # auto | hashing | openai (any OpenAI-compatible /embeddings, e.g. Docker Model Runner)
     embedding_backend: str = "auto"
-    # auto | lexical | cross_encoder
+    embedding_base_url: str | None = None  # defaults to llm_base_url
+    embedding_api_key: str | None = None
+    # auto | lexical | cross_encoder | none (rank by vector similarity only)
     reranker_backend: str = "auto"
 
     # Hashing embeddings score differently than ST models — keep lower default
     retrieval_score_threshold: float = 0.05
     # Share of meaningful question words that must appear in a chunk (lexical reranker only)
     min_lexical_relevance: float = 0.34
+    # Without a reranker, keep only chunks scoring within this margin of the best match
+    relevance_margin: float = 0.06
     retrieval_top_k: int = 20
     rerank_top_k: int = 5
 
     chunk_size: int = 800
     chunk_overlap: int = 120
+
+    # Comma-separated keys clients send as X-API-Key. Empty = auth off (local dev only).
+    api_keys: str = ""
+    # Client-side key the UI / evals send to the API
+    api_key: str | None = None
+    ui_username: str | None = None
+    ui_password: str | None = None
+    rate_limit_per_minute: int = 60
+    max_upload_mb: int = 25
+    max_upload_files: int = 20
+    cors_origins: str = ""
 
     seed_on_startup: bool = True
     seed_runbooks_dir: Path = Field(default=PROJECT_ROOT / "data" / "seed_runbooks")
@@ -69,6 +84,11 @@ class Settings(BaseSettings):
     confluence_email: str | None = None
     confluence_api_token: str | None = None
     confluence_space_key: str | None = None
+
+
+    @property
+    def api_key_set(self) -> set[str]:
+        return {k.strip() for k in self.api_keys.split(",") if k.strip()}
 
 
 @lru_cache

@@ -19,6 +19,8 @@ from pathlib import Path
 
 import httpx
 
+from app.config import get_settings
+
 EVALS_DIR = Path(__file__).parent
 GOLDEN = EVALS_DIR / "golden.json"
 
@@ -45,7 +47,9 @@ def check(case: dict, body: dict) -> tuple[bool, str]:
 
 async def run_cases(base_url: str, cases: list[dict]) -> list[dict]:
     results = []
-    async with httpx.AsyncClient(base_url=base_url, timeout=120.0) as client:
+    api_key = get_settings().api_key
+    headers = {"X-API-Key": api_key} if api_key else {}
+    async with httpx.AsyncClient(base_url=base_url, timeout=120.0, headers=headers) as client:
         (await client.post("/ingest/seed")).raise_for_status()
         for case in cases:
             t0 = time.perf_counter()

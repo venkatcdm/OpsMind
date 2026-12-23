@@ -8,7 +8,7 @@ A retrieval-augmented generation (RAG) assistant with production-style operation
 
 - **Any file type:** PDF (including scanned PDFs via offline OCR), Word, CSV/TSV, JSON, Markdown, text, logs, YAML and images.
 - **Grounded answers with citations**, relevance gating to refuse off-topic questions, and friendly handling of greetings.
-- **Any OpenAI-compatible LLM** (Azure OpenAI, OpenAI, Groq, Hugging Face, Ollama), with an extractive fallback when no LLM is available.
+- **Runs fully local by default** with Docker Model Runner (llama3.2 + mxbai-embed-large); any OpenAI-compatible provider also works, with an extractive fallback when no LLM is available.
 - **Redis** answer cache and content-hash dedup; **Qdrant** vector search with reranking.
 - **Observability:** Prometheus metrics, a provisioned Grafana dashboard, alert rules, and a live Monitoring tab.
 - **Evals in CI:** a 22-case golden set runs on every push and gates on answer quality.
@@ -72,20 +72,55 @@ python -m ui.gradio_app
 | **OpsMind app** (Ask, Knowledge base, Monitoring, How it works) | http://localhost:7860 |
 | **Grafana dashboard** (`admin` / `admin`) | http://localhost:3000 |
 | **Prometheus** (metrics, alert rules) | http://localhost:9090/alerts |
+| **Alertmanager** (fired alerts, notification routing) | http://localhost:9093 |
 | API docs | http://localhost:8000/docs |
 | Raw metrics | http://localhost:8000/metrics |
 
 On startup the API indexes the sample documents in `data/seed_runbooks/` (disable with `OPSMIND_SEED_ON_STARTUP=false`).
 
-## Which LLM writes the answers
+### Run everything in containers
 
-Set `OPSMIND_LLM_BASE_URL`, `OPSMIND_LLM_MODEL` and `OPSMIND_LLM_API_KEY` in `.env` for any OpenAI-compatible provider. Provider-by-provider values are listed in [SETUP_SECRETS.md](SETUP_SECRETS.md).
+```powershell
+docker compose --profile app up -d --build
+```
+
+This builds one image (non-root user, CPU-only torch, health check) and runs the API, UI, Qdrant, Redis, Prometheus, Alertmanager and Grafana with restart policies and persistent volumes. On a network that inspects HTTPS, put your company root certificate in `certs/` first (see [certs/README.md](certs/README.md)).
+
+## Production hardening
+
+| Concern | What OpsMind does |
+|---|---|
+| Authentication | `X-API-Key` required on every data endpoint; multiple keys for zero-downtime rotation; constant-time comparison; optional UI login |
+| Abuse protection | Per-key / per-IP rate limit stored in Redis (holds across replicas); returns `429` with `Retry-After` |
+| Uploads | Max file size and count, allow-listed file types, filenames stripped of paths |
+| Data lifecycle | List and delete documents (`/documents`); deleting clears the answer cache so removed content is never cited |
+| Errors | JSON errors with a `request_id` that matches the structured access log; unhandled errors counted and alerted on |
+| Resilience | LLM failure falls back to extractive answers; Redis failure bypasses the cache and rate limiter instead of failing requests |
+| Alerting | Prometheus rules (API down, latency SLO, refusal rate, LLM errors, 500s, auth-failure spikes) routed through Alertmanager to Slack or email |
+| Delivery | CI runs lint, unit tests, evals, and a full container build with an end-to-end smoke test |
+
+Set the keys in `.env` as described in [SETUP_SECRETS.md](SETUP_SECRETS.md). With `OPSMIND_API_KEYS` empty, auth is off and the API logs a warning (local development only).
+
+**Not yet included** (next steps for a real deployment): HTTPS termination (put a reverse proxy or cloud load balancer in front), per-user or per-team document separation, Qdrant backups, tracing, and a larger eval set built from real user questions.
+
+## Which models are used
+
+**Default: local models served by [Docker Model Runner](https://docs.docker.com/ai/model-runner/)** — no API keys, and documents never leave the machine:
+
+| Role | Model | Endpoint |
+|---|---|---|
+| Writes answers | `ai/llama3.2` (3B) | `http://localhost:12434/engines/v1/chat/completions` |
+| Embeddings for search | `ai/mxbai-embed-large` (1024 dims) | `http://localhost:12434/engines/v1/embeddings` |
+
+Setup is three clicks in Docker Desktop (see [SETUP_SECRETS.md](SETUP_SECRETS.md)). Each embedding model gets its own Qdrant collection, so switching models re-indexes automatically instead of mixing incompatible vectors. The refusal threshold is calibrated per model with `scripts/calibrate_threshold.py`: for mxbai, on-topic questions score 0.63–0.80 and off-topic ones 0.24–0.37, so the threshold is 0.5.
+
+Any other OpenAI-compatible provider works by changing `OPSMIND_LLM_BASE_URL`, `OPSMIND_LLM_MODEL` and `OPSMIND_LLM_API_KEY` (Azure OpenAI, OpenAI, Groq, Hugging Face, Ollama — values in [SETUP_SECRETS.md](SETUP_SECRETS.md)).
 
 - The LLM is instructed to answer only from the retrieved excerpts and to cite them.
 - Without an LLM, or if the call fails, OpsMind returns the most relevant sentences with citations (**extractive** mode). Each fallback is counted in a metric.
 - The UI shows which model wrote each answer.
 
-**Restricted networks:** if `huggingface.co` is blocked, keep `OPSMIND_EMBEDDING_BACKEND=hashing` and `OPSMIND_RERANKER_BACKEND=lexical` (the defaults in `.env.example`). The whole flow then runs offline. With network access, set both to `auto` to use the `bge` embedding and reranker models.
+**No models at all:** set `OPSMIND_EMBEDDING_BACKEND=hashing`, `OPSMIND_RERANKER_BACKEND=lexical` and threshold `0.05` for a fully offline keyword-based mode (this is what CI uses). If the embedding endpoint is unreachable at startup, OpsMind falls back to this mode automatically and logs a warning.
 
 ## Monitoring
 
@@ -97,7 +132,7 @@ Set `OPSMIND_LLM_BASE_URL`, `OPSMIND_LLM_MODEL` and `OPSMIND_LLM_API_KEY` in `.e
   - Ingested, skipped and failed documents.
   - User feedback.
 - **Grafana:** a dashboard is provisioned automatically from `ops/grafana/`.
-- **Alerts:** `ops/prometheus/alerts.yml` covers the API being down, a p95 latency SLO breach, a high refusal rate and a surge in LLM fallbacks.
+- **Alerts:** `ops/prometheus/alerts.yml` has six rules: API down, p95 latency SLO breach, high refusal rate, LLM errors, unhandled 500s and auth-failure spikes. Alertmanager routes them to Slack or email.
 - **Monitoring tab:** the same numbers in the UI, refreshed every 10 seconds, plus dependency health and index size.
 
 ## Evals
@@ -117,18 +152,24 @@ python -m evals.runner --base-url http://127.0.0.1:8000 --min-pass 0.9
 
 The runner writes [`evals/report.md`](evals/report.md) with per-category scores and latency, and exits non-zero below `--min-pass`.
 
-**Current result (offline embedder, extractive mode): 20/22 (91%), p50 latency ~27 ms.** Two misses are known and kept in the set on purpose:
+**Results:**
 
-- A paraphrase ("killed for running out of memory" vs "OOMKilled") needs a semantic embedding model.
-- One extractive answer picks the wrong sentences from the right document. An LLM fixes that.
+| Setup | Score | p50 latency |
+|---|---|---|
+| Docker models (llama3.2 + mxbai-embed-large, CPU laptop) | **22/22 (100%)** | ~4 s |
+| Offline keyword mode (no models, used in CI) | 20/22 (91%) | ~27 ms |
+
+The offline mode's two misses show why the models matter:
+- "killed for running out of memory" doesn't share words with "OOMKilled", so keyword search finds nothing. Semantic embeddings match it.
+- One extractive answer picks the wrong sentences from the right document. The LLM answers it correctly.
 
 ## CI
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push and pull request. The workflow:
 
 1. Runs `ruff` lint and the unit tests.
-2. Starts Qdrant, Redis and the API as services, then runs the evals.
-3. Fails the build below 85%, and publishes the report to the run summary and as an artifact.
+2. Starts Qdrant, Redis and the API as services, then runs the evals. It fails the build below 85%, and publishes the report to the run summary and as an artifact.
+3. Builds the Docker image, starts the full stack with `docker compose`, and smoke-tests it: the API rejects requests without a key, a keyed question is answered from the right document, and the UI and Prometheus respond.
 
 ## API
 
@@ -140,6 +181,8 @@ The runner writes [`evals/report.md`](evals/report.md) with per-category scores 
 | `POST /ingest/sync/{source}` | `sharepoint`, `google_drive`, `confluence` (needs credentials) |
 | `GET /ingest/status` | Connector configuration |
 | `POST /feedback` | `up` / `down` |
+| `GET /documents` | List indexed documents with chunk counts |
+| `DELETE /documents/{doc_id}` | Remove a document from the index |
 | `GET /ops/summary` | Health, index size and key metrics |
 | `GET /healthz` / `GET /readyz` | Liveness / readiness probes |
 | `GET /metrics` | Prometheus metrics |
@@ -148,7 +191,7 @@ The runner writes [`evals/report.md`](evals/report.md) with per-category scores 
 
 ```powershell
 pytest                          # unit tests
-python scripts/verify_flow.py   # end-to-end ingest + query (needs Docker)
+python scripts/verify_flow.py   # 16 end-to-end checks incl. auth, rate limit, upload limits, delete (needs Docker)
 ```
 
 ## Layout

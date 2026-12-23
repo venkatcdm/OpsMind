@@ -11,7 +11,13 @@ from app.config import Settings, get_settings
 from app.rag.service import RagService
 from ingest.connectors.seed import SeedConnector
 from ingest.pipeline import IngestPipeline
-from ops.embeddings import EmbeddingModel, RerankerModel, get_embedder, get_reranker
+from ops.embeddings import (
+    EmbeddingModel,
+    OpenAICompatibleEmbedding,
+    RerankerModel,
+    get_embedder,
+    get_reranker,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +37,27 @@ def get_app_state(request: Request) -> AppState:
     return request.app.state.opsmind
 
 
+async def _build_embedder(settings: Settings) -> EmbeddingModel:
+    """openai: remote OpenAI-compatible endpoint; hashing: offline; auto: HF model, else hashing."""
+    if settings.embedding_backend == "openai":
+        embedder = OpenAICompatibleEmbedding(
+            settings.embedding_base_url or settings.llm_base_url,
+            settings.embedding_model,
+            api_key=settings.embedding_api_key,
+        )
+        try:
+            await embedder.probe()
+            logger.info("embeddings: %s (%d dims)", settings.embedding_model, embedder.vector_size)
+            return embedder
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("embedding endpoint unavailable (%s); using hashing embeddings", exc)
+            return get_embedder(settings.embedding_model, force_hashing=True)
+    return get_embedder(
+        settings.embedding_model,
+        force_hashing=settings.embedding_backend == "hashing",
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Any], None]:
     state = AppState()
@@ -45,14 +72,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Any], None]:
     app.state.opsmind = state
 
     if not settings.test_mode:
-        # auto: try HF models, fall back if blocked; hashing/lexical: skip HF entirely
-        state.embedder = get_embedder(
-            settings.embedding_model,
-            force_hashing=settings.embedding_backend == "hashing",
-        )
+        state.embedder = await _build_embedder(settings)
         state.reranker = get_reranker(
             settings.reranker_model,
             force_lexical=settings.reranker_backend == "lexical",
+            disabled=settings.reranker_backend == "none",
         )
         state.ingest = IngestPipeline(settings, state.redis, state.qdrant, state.embedder)
         state.rag = RagService(settings, state.redis, state.qdrant, state.embedder, state.reranker)

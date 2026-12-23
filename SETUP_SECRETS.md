@@ -4,6 +4,29 @@ Only paste real values into your local **`.env`** file (never commit `.env`). Ev
 
 ---
 
+## Access control (required before anyone else can reach OpsMind)
+
+Generate a long random key in PowerShell:
+
+```powershell
+-join ((48..57)+(65..90)+(97..122) | Get-Random -Count 40 | % {[char]$_})
+```
+
+| Variable | What to put |
+|----------|-------------|
+| `OPSMIND_API_KEYS` | The key(s) the API accepts. Comma-separate several to rotate: add the new key, switch clients, then remove the old one. |
+| `OPSMIND_API_KEY` | The key the UI and the eval runner send — one of the keys above. |
+| `OPSMIND_UI_USERNAME` / `OPSMIND_UI_PASSWORD` | Login for the web UI. Set both to turn on the login page. |
+| `GRAFANA_ADMIN_PASSWORD` | Grafana admin password (default `admin` — change it). Set `GRAFANA_ANONYMOUS_VIEW=false` to require login for viewing too. |
+
+With `OPSMIND_API_KEYS` empty the API logs a warning and accepts everyone — fine on your laptop, never on a server. `/healthz`, `/readyz` and `/metrics` stay open for the orchestrator and Prometheus; keep them on an internal network.
+
+## Alert notifications (optional)
+
+Edit `ops/alertmanager/alertmanager.yml`: uncomment the Slack or email receiver, paste the webhook URL or SMTP details, and set `route.receiver` to it. Restart with `docker compose restart alertmanager`.
+
+---
+
 ## Corporate network note (Hugging Face blocked)
 
 If downloads from `huggingface.co` are filtered (common on corp networks), OpsMind **auto-falls back** to local hashing embeddings. You do **not** need a key for that.
@@ -17,7 +40,19 @@ OPSMIND_RERANKER_BACKEND=lexical
 
 ---
 
-## LLM that writes the answers (strongly recommended for demos)
+## Easiest: local models in Docker (no keys at all)
+
+1. Docker Desktop → **Models** → pull **`ai/llama3.2`** (answers) and **`ai/mxbai-embed-large`** (search).
+2. Settings → **AI** → tick **Enable Docker Model Runner** and **Enable host-side TCP support** (port 12434) → Apply & restart.
+3. If the chat model fails with `ErrorOutOfDeviceMemory` (laptop GPU), shrink its context window:
+   ```powershell
+   $env:MODEL_RUNNER_HOST="http://localhost:12434"; docker model configure --context-size 4096 ai/llama3.2
+   ```
+4. Use the "local models" block from `.env.example` in your `.env` and restart the API.
+
+No API key is needed, and documents never leave your machine. Answers take a few seconds on a CPU.
+
+## LLM from a cloud provider (alternative)
 
 Without these, OpsMind shows the most relevant passages instead of a written answer. Any provider with an OpenAI-compatible `/chat/completions` API works — pick **one** row and paste the three values into `.env`, then restart the API.
 
