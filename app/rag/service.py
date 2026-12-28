@@ -74,11 +74,13 @@ _BROAD = re.compile(
 )
 
 
+def _is_broad(question: str) -> bool:
+    return bool(_BROAD.search(question)) or len(question.split()) >= 25
+
+
 def _context_size(question: str, base: int) -> int:
     """Multi-part questions need facts spread over more chunks than a single lookup does."""
-    if _BROAD.search(question) or len(question.split()) >= 25:
-        return base + 3
-    return base
+    return base + 3 if _is_broad(question) else base
 
 
 def _names_subject(question: str) -> bool:
@@ -186,14 +188,14 @@ class RagService:
         return removed
 
     async def _retrieve(
-        self, question: str, source: str | None, history: list[dict] | None, t0: float
+        self, question: str, source: str | None, history: list[dict] | None, t0: float, use_cache: bool = True
     ) -> tuple[dict[str, Any] | None, list[dict], float]:
         """Return (final_result, chunks, top_score). final_result is set when no LLM call is needed."""
         kind = smalltalk.classify(question)
         if kind:
             return await self._smalltalk(kind, t0), [], 0.0
 
-        if not history:
+        if not history and use_cache:
             cached = await self.redis.get(_query_cache_key(question))
             if cached:
                 CACHE_HITS.inc()
@@ -205,7 +207,13 @@ class RagService:
                 return payload, [], 0.0
             CACHE_MISSES.inc()
 
-        search_text = _search_text(question, history)
+        chunks, top_score = await self.search(_search_text(question, history), question, source)
+        if not chunks:
+            return self._no_answer(top_score, t0), [], top_score
+        return None, chunks, top_score
+
+    async def search(self, search_text: str, question: str, source: str | None = None) -> tuple[list[dict], float]:
+        """Embed, vector-search, rerank and gate on relevance. Returns ([], top_score) when nothing is relevant."""
         embed_t = time.perf_counter()
         vector = await self.embedder.embed_query(search_text)
         REQUEST_LATENCY.labels(stage="embed").observe(time.perf_counter() - embed_t)
@@ -218,7 +226,7 @@ class RagService:
         top_score = hits[0]["score"] if hits else 0.0
         RETRIEVAL_SCORE.observe(top_score)
         if not hits or top_score < self.settings.retrieval_score_threshold:
-            return self._no_answer(top_score, t0), [], top_score
+            return [], top_score
 
         if self.reranker is not None:
             rerank_t = time.perf_counter()
@@ -233,13 +241,13 @@ class RagService:
             # Lexical scores are the share of question terms found in a chunk (0..1).
             hits = [h for h in hits if h.get("rerank_score", 0.0) >= self.settings.min_lexical_relevance]
             if not hits:
-                return self._no_answer(top_score, t0), [], top_score
+                return [], top_score
         elif self.reranker is None:
             # Give the LLM every reasonably related chunk; it picks what answers the question.
             floor = self.settings.retrieval_score_threshold - self.settings.context_slack
             hits = [h for h in hits if h["vector_score"] >= floor]
 
-        return None, hits[: _context_size(question, self.settings.rerank_top_k)], top_score
+        return hits[: _context_size(question, self.settings.rerank_top_k)], top_score
 
     async def _finish(
         self, question: str, history: list[dict] | None, chunks: list[dict], answer: str,
@@ -271,11 +279,11 @@ class RagService:
             )
 
     async def query(
-        self, question: str, source: str | None = None, history: list[dict] | None = None
+        self, question: str, source: str | None = None, history: list[dict] | None = None, use_cache: bool = True
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         history = self._relevant_history(question, history)
-        final, chunks, top_score = await self._retrieve(question, source, history, t0)
+        final, chunks, top_score = await self._retrieve(question, source, history, t0, use_cache)
         if final is not None:
             return final
 

@@ -159,6 +159,7 @@ async def ops_summary(request: Request):
         "answer_mode": (
             f"LLM ({state.settings.llm_model})" if llm_configured(state.settings) else "extractive (no LLM key)"
         ),
+        "pipeline": state.settings.answer_mode,
         "embedding_backend": (
             getattr(state.embedder, "model_name", None) or type(state.embedder).__name__
             if state.embedder else None

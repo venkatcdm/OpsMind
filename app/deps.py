@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from qdrant_client import AsyncQdrantClient
 
 from app.config import Settings, get_settings
+from app.rag.agent import AgentService
 from app.rag.service import RagService
 from ingest.connectors.seed import SeedConnector
 from ingest.pipeline import IngestPipeline
@@ -31,6 +32,7 @@ class AppState:
         self.reranker: RerankerModel | None = None
         self.ingest: IngestPipeline | None = None
         self.rag: RagService | None = None
+        self.agent: AgentService | None = None
 
 
 def get_app_state(request: Request) -> AppState:
@@ -80,6 +82,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Any], None]:
         )
         state.ingest = IngestPipeline(settings, state.redis, state.qdrant, state.embedder)
         state.rag = RagService(settings, state.redis, state.qdrant, state.embedder, state.reranker)
+        state.agent = AgentService(state.rag)
         await state.ingest.ensure_ready()
         await state.rag.clear_query_cache()
 

@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -37,6 +38,10 @@ class Settings(BaseSettings):
     llm_api_key: str | None = None
     llm_model: str = "Qwen/Qwen2.5-7B-Instruct"
     llm_timeout_seconds: float = 30.0
+    # Default mode; each request can override it.
+    # rag: fixed retrieve-then-answer pipeline. agent: LangChain agent that calls retrieval as a tool.
+    answer_mode: Literal["rag", "agent"] = "rag"
+    agent_max_searches: int = 2
     # auto | hashing | openai (any OpenAI-compatible /embeddings, e.g. Docker Model Runner)
     embedding_backend: str = "auto"
     embedding_base_url: str | None = None  # defaults to llm_base_url

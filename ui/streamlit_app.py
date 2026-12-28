@@ -16,16 +16,17 @@ SETTINGS = get_settings()
 API_BASE = SETTINGS.api_base_url
 API_KEY = SETTINGS.api_key
 
-st.set_page_config(page_title="OpsMind", page_icon="🧠", layout="wide")
+st.set_page_config(page_title="OpsMind", page_icon=":material/neurology:", layout="wide")
 
 st.markdown(f"<style>{(Path(__file__).parent / 'theme.css').read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
 
 SUGGESTIONS = [
     "Where is Venkat currently working?",
     "Pods are restarting with exit code 137, what do I do?",
-    "Summarize the on-call escalation process",
+    "What do I do when Redis is degraded?",
     "What projects has Venkat built and how accurate were they?",
 ]
+MODES = {"rag": "RAG", "agent": "Agent"}
 
 
 # ---------- API ----------
@@ -84,104 +85,121 @@ def refresh() -> None:
 def login_gate() -> bool:
     if not (SETTINGS.ui_username and SETTINGS.ui_password) or st.session_state.get("authed"):
         return True
-    _, mid, _ = st.columns([1, 1.2, 1])
-    with mid, st.form("login"):
-        st.markdown("### 🧠 Sign in to OpsMind")
-        user = st.text_input("Username")
-        password = st.text_input("Password", type="password")
-        if st.form_submit_button("Sign in", type="primary", width="stretch"):
-            ok = hmac.compare_digest(user, SETTINGS.ui_username) and hmac.compare_digest(
-                password, SETTINGS.ui_password
-            )
-            st.session_state.authed = ok
-            if ok:
-                st.session_state.username = user
-                st.rerun()
-            st.error("Wrong username or password.")
+    with st.container(key="login"):
+        page_title("Sign in to OpsMind", "Ask questions about your documents.")
+        with st.form("login_form"):
+            user = st.text_input("Username")
+            password = st.text_input("Password", type="password")
+            if st.form_submit_button("Sign in", type="primary", width="stretch"):
+                ok = hmac.compare_digest(user.encode(), SETTINGS.ui_username.encode()) and hmac.compare_digest(
+                    password.encode(), SETTINGS.ui_password.encode()
+                )
+                st.session_state.authed = ok
+                if ok:
+                    st.session_state.username = user
+                    st.rerun()
+                st.error("Wrong username or password.")
     return False
 
 
 # ---------- Shared pieces ----------
 
-def hero(summary: dict | None) -> None:
-    if summary:
-        deps = summary["dependencies"]
-        healthy = all(d["ok"] for d in deps.values())
-        pills = [
-            ("🟢 All systems healthy" if healthy else "🟠 Degraded"),
-            f"🤖 {summary.get('answer_mode', '')}",
-            f"🧬 {summary.get('embedding_backend') or 'n/a'}",
-            f"📚 {summary['knowledge_base'].get('indexed_chunks') or 0} chunks indexed",
-        ]
-    else:
-        pills = ["🔴 API offline"]
-    pill_html = "".join(f'<span class="om-pill">{p}</span>' for p in pills)
-    st.markdown(
-        '<div class="om-hero"><h1>🧠 OpsMind</h1>'
-        "<p>Grounded answers from your documents, with sources, caching and live monitoring.</p>"
-        f'<div class="om-pills">{pill_html}</div></div>',
-        unsafe_allow_html=True,
+def esc(value: object) -> str:
+    return html.escape(str(value if value is not None else ""))
+
+
+def markup(content: str) -> None:
+    st.markdown(content, unsafe_allow_html=True)
+
+
+def page_title(title: str, sub: str) -> None:
+    markup(f'<div class="om-title">{esc(title)}</div><div class="om-sub">{esc(sub)}</div>')
+
+
+def heading(text: str) -> None:
+    markup(f'<div class="om-h2">{esc(text)}</div>')
+
+
+def cards(items: list[tuple]) -> None:
+    """A responsive grid of (label, value, note[, tone]) cards."""
+    cells = "".join(
+        f'<div class="om-card {tone[0] if tone else ""}"><div class="k">{esc(k)}</div><div class="v">{esc(v)}</div>'
+        f'<div class="s">{esc(note)}</div></div>'
+        for k, v, note, *tone in items
     )
+    markup(f'<div class="om-grid">{cells}</div>')
 
 
-def card(label: str, value: str, sub: str = "") -> str:
-    return f'<div class="om-card"><div class="k">{label}</div><div class="v">{value}</div><div class="s">{sub}</div></div>'
+def duration(ms: float | None) -> str:
+    if ms is None:
+        return "—"
+    return f"{ms:.0f} ms" if ms < 1000 else f"{ms / 1000:.1f} s"
 
 
-def badges(result: dict) -> str:
-    ms = result.get("latency_ms")
-    timing = f"{ms:.0f} ms" if ms is not None and ms < 1000 else (f"{ms / 1000:.1f} s" if ms else "")
+def chip(text: str, tone: str = "") -> str:
+    return f'<span class="om-chip {tone}">{esc(text)}</span>'
+
+
+def answer_meta(result: dict) -> str:
+    """One line under each answer saying how it was produced."""
     model = result.get("model") or ""
+    took = duration(result.get("latency_ms"))
+    searches = result.get("agent_searches")
     out = []
     if result.get("cache_hit"):
-        out.append(f'<span class="om-badge om-cache">⚡ Cache hit · served from Redis in {timing}</span>')
-    elif model == "smalltalk":
-        out.append('<span class="om-badge om-muted">💬 Small talk · no search needed</span>')
+        out.append(chip(f"Cache hit · served from Redis in {took}", "good"))
     elif model == "none":
-        out.append('<span class="om-badge om-none">🛡️ Not in documents · declined to guess</span>')
+        out.append(chip("Not in your documents, so no answer was guessed", "warn"))
+    elif model == "smalltalk" or (model.startswith("agent:") and not searches):
+        out.append(chip("No search needed"))
+    elif model.startswith("agent:"):
+        out.append(chip(f"Agent · {took}", "accent"))
     else:
-        out.append(f'<span class="om-badge om-llm">🧠 Generated by {model.removeprefix("llm:")} · {timing}</span>')
-        out.append('<span class="om-badge om-muted">💾 Cached for next time</span>')
-    if result.get("top_score") is not None and model not in ("smalltalk", "none"):
-        out.append(f'<span class="om-badge om-muted">🎯 Relevance {result["top_score"]:.2f}</span>')
-    return "".join(out)
+        out.append(chip(f"RAG · {took}", "accent"))
+    if result.get("agent_guard"):
+        out.append(chip("Guard used the RAG pipeline instead", "warn"))
+    if ":" in model:
+        out.append(f"<span>{esc(model.split(':', 1)[1])}</span>")
+    if result.get("top_score") is not None and result.get("citations"):
+        out.append(f"<span>relevance {result['top_score']:.2f}</span>")
+    return f'<div class="om-meta">{"".join(out)}</div>'
+
+
+def agent_steps(searches: list[str]) -> str:
+    return "".join(f'<div class="om-step">Searched for <b>{esc(q)}</b></div>' for q in searches)
 
 
 def render_sources(citations: list[dict]) -> None:
     if not citations:
         return
-    with st.expander(f"📎 Sources ({len(citations)})"):
-        for c in citations:
-            snippet = html.escape(c.get("snippet") or "")
-            st.markdown(
-                f'<div class="om-src"><b>[{c["index"]}] {html.escape(str(c.get("title")))}</b>'
-                f'<span class="sc">relevance {c.get("score", 0):.2f}</span><br>{snippet}…</div>',
-                unsafe_allow_html=True,
-            )
+    with st.expander(f"{len(citations)} source{'s' if len(citations) > 1 else ''}", icon=":material/description:"):
+        markup("".join(
+            f'<div class="om-src"><div class="t">[{c["index"]}] {esc(c.get("title"))}'
+            f'<span>relevance {c.get("score", 0):.2f}</span></div><div class="x">{esc(c.get("snippet"))}…</div></div>'
+            for c in citations
+        ))
 
 
 def render_meta(result: dict, key: str) -> None:
-    st.markdown(badges(result), unsafe_allow_html=True)
+    markup(answer_meta(result))
     render_sources(result.get("citations") or [])
-    if result.get("model") not in ("smalltalk", None):
-        vote = st.feedback("thumbs", key=f"fb_{key}")
-        if vote is not None and not st.session_state.get(f"sent_{key}"):
-            st.session_state[f"sent_{key}"] = True
-            try:
-                with _client() as client:
-                    client.post(
-                        "/feedback",
-                        json={"question": result.get("question", "")[:2000], "vote": "up" if vote else "down"},
-                    ).raise_for_status()
-                st.toast("Thanks for the feedback!", icon="🙏")
-            except Exception as exc:  # noqa: BLE001
-                st.toast(_api_error(exc), icon="⚠️")
+    if not result.get("citations"):
+        return
+    vote = st.feedback("thumbs", key=f"fb_{key}")
+    if vote is not None and not st.session_state.get(f"sent_{key}"):
+        st.session_state[f"sent_{key}"] = True
+        try:
+            with _client() as client:
+                client.post(
+                    "/feedback",
+                    json={"question": result.get("question", "")[:2000], "vote": "up" if vote else "down"},
+                ).raise_for_status()
+            st.toast("Thanks for the feedback.", icon=":material/check:")
+        except Exception as exc:  # noqa: BLE001
+            st.toast(_api_error(exc), icon=":material/error:")
 
 
 # ---------- Alerts ----------
-
-SEVERITY_ICON = {"page": "🚨", "ticket": "⚠️", "info": "🔔"}
-
 
 def fetch_alerts() -> dict | None:
     try:
@@ -205,15 +223,17 @@ def alert_watch() -> None:
     active = {a["fingerprint"]: a for a in data["active"]}
     for fp, a in active.items():
         if fp not in seen:
-            icon = SEVERITY_ICON.get(a["severity"], "🔔")
-            st.toast(f"**Alert fired: {a['name']}**\n\n{a['summary']}", icon=icon, duration="long")
+            st.toast(f"**Alert fired: {a['name']}**\n\n{a['summary']}", icon=":material/notifications_active:",
+                     duration="long")
     for fp, a in seen.items():
         if fp not in active and not first_poll:
-            st.toast(f"**Resolved: {a['name']}**", icon="✅")
+            st.toast(f"**Resolved: {a['name']}**", icon=":material/check_circle:")
     st.session_state.seen_alerts = active
-    for a in active.values():
-        icon = SEVERITY_ICON.get(a["severity"], "🔔")
-        st.error(f"{icon} **{a['name']}** ({a['severity']}): {a['summary']}")
+    if active:
+        markup("".join(
+            f'<div class="om-alert"><b>{esc(a["name"])}</b><span>{esc(a["summary"])}</span></div>'
+            for a in active.values()
+        ))
 
 
 # ---------- Saved conversations ----------
@@ -230,6 +250,7 @@ def list_chats() -> list[dict]:
 
 def start_new_chat() -> None:
     st.session_state.conv_id = None
+    st.session_state.conv_title = None
     st.session_state.messages = []
     st.query_params.pop("chat", None)
 
@@ -248,9 +269,10 @@ def open_requested_chat() -> None:
             conv = response.json()
         st.session_state.conv_id = wanted
         st.session_state.messages = conv["messages"]
+        st.session_state.conv_title = conv.get("title")
         st.query_params["chat"] = wanted
     except Exception:  # noqa: BLE001
-        st.toast("That chat no longer exists. Starting a new one.", icon="🗂️")
+        st.toast("That chat no longer exists. Starting a new one.", icon=":material/info:")
         start_new_chat()
 
 
@@ -265,7 +287,7 @@ def ensure_chat_id() -> str | None:
         st.session_state.conv_id = response.json()["id"]
         st.query_params["chat"] = st.session_state.conv_id
     except Exception as exc:  # noqa: BLE001
-        st.toast(f"This chat won't be saved: {_api_error(exc)}", icon="⚠️")
+        st.toast(f"This chat won't be saved: {_api_error(exc)}", icon=":material/error:")
     return st.session_state.conv_id
 
 
@@ -280,39 +302,35 @@ def _ago(ts: float) -> str:
     return datetime.fromtimestamp(ts).strftime("%d %b")
 
 
+def status_line(summary: dict | None) -> str:
+    if summary is None:
+        return '<div class="om-status"><span class="om-dot bad"></span>API offline</div>'
+    down = [name.title() for name, d in summary["dependencies"].items() if not d["ok"]]
+    if down:
+        return f'<div class="om-status"><span class="om-dot warn"></span>{esc(", ".join(down))} unavailable</div>'
+    return '<div class="om-status"><span class="om-dot"></span>All systems running</div>'
+
+
 def chat_sidebar() -> None:
     with st.sidebar:
-        if st.button("＋ New chat", type="primary", width="stretch"):
+        if st.button("New chat", icon=":material/add:", width="stretch"):
             start_new_chat()
             st.rerun()
         chats = list_chats()
-        st.markdown('<div class="om-side-h">Recent chats</div>', unsafe_allow_html=True)
-        if not chats:
-            st.caption("Your chats are saved here, so you can come back and continue them.")
-        for c in chats[:15]:
-            current = c["id"] == st.session_state.conv_id
-            label = f"{'💬' if current else '🗨️'} {c['title']}"
-            if st.button(label, key=f"chat_{c['id']}", width="stretch",
-                         help=f"{c['messages']} messages · {_ago(c['updated_at'])}",
-                         type="secondary" if not current else "tertiary"):
-                st.query_params["chat"] = c["id"]
-                st.rerun()
-        if st.session_state.conv_id:
-            st.write("")
-            if st.button("🗑️ Delete this chat", width="stretch"):
-                try:
-                    with _client() as client:
-                        client.delete(f"/conversations/{st.session_state.conv_id}").raise_for_status()
-                except Exception as exc:  # noqa: BLE001
-                    st.toast(_api_error(exc), icon="⚠️")
-                start_new_chat()
-                st.rerun()
+        if chats:
+            markup('<div class="om-side-h">Recent</div>')
+        with st.container(key="chats"):
+            for c in chats[:15]:
+                current = c["id"] == st.session_state.conv_id
+                if st.button(c["title"], key=f"{'current' if current else 'chat'}_{c['id']}", width="stretch",
+                             help=f"{c['messages']} messages · {_ago(c['updated_at'])}"):
+                    st.query_params["chat"] = c["id"]
+                    st.rerun()
 
 
 # ---------- Pages ----------
 
 def chat_page() -> None:
-    hero(fetch_summary())
     open_requested_chat()
     try:
         chat_body()
@@ -321,84 +339,125 @@ def chat_page() -> None:
         chat_sidebar()
 
 
+def chat_bar() -> str:
+    """Chat title, delete button and the RAG / Agent switch. Returns the chosen mode."""
+    st.session_state.setdefault("mode", (fetch_summary() or {}).get("pipeline", "rag"))
+    with st.container(key="chatbar", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+        markup(f'<div class="om-chat-title">{esc(st.session_state.get("conv_title") or "New chat")}</div>')
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="right", width="content"):
+            if st.session_state.conv_id and st.button(
+                "", icon=":material/delete:", type="tertiary", help="Delete this chat", key="delete_chat"
+            ):
+                try:
+                    with _client() as client:
+                        client.delete(f"/conversations/{st.session_state.conv_id}").raise_for_status()
+                except Exception as exc:  # noqa: BLE001
+                    st.toast(_api_error(exc), icon=":material/error:")
+                start_new_chat()
+                st.rerun()
+            picked = st.segmented_control(
+                "Answer mode", list(MODES), format_func=MODES.get, default=st.session_state.mode,
+                key="mode_picker", label_visibility="collapsed",
+                help="RAG always searches once, then answers. Agent lets the model decide what to search for.",
+            )
+    st.session_state.mode = picked or st.session_state.mode
+    return st.session_state.mode
+
+
+def stream_answer(prompt: str, history: list[dict], conv_id: str | None, mode: str, status, text) -> dict:
+    """Show searches and tokens as they arrive and return the API's final result."""
+    shown, searches = "", []
+    body = {"question": prompt, "history": history, "conversation_id": conv_id, "mode": mode}
+    with _client(300.0) as client, client.stream("POST", "/query/stream", json=body) as response:
+        if response.is_error:
+            response.read()
+        response.raise_for_status()
+        for line in response.iter_lines():
+            if not line:
+                continue
+            event = json.loads(line)
+            if event["type"] == "status":
+                searches.append(event["text"])
+                status.markdown(agent_steps(searches), unsafe_allow_html=True)
+            elif event["type"] == "token":
+                shown += event["text"]
+                text.markdown(shown + " ▍")
+            elif event["type"] == "replace":
+                shown = event["text"]
+                text.markdown(shown)
+            elif event["type"] == "done":
+                return event["result"]
+    raise RuntimeError("The answer was cut off before it finished. Please try again.")
+
+
 def chat_body() -> None:
     messages: list[dict] = st.session_state.messages
+    mode = chat_bar()
+    thread = st.container(key="chat")
 
-    if not messages:
-        st.markdown(
-            '<div class="om-welcome"><div class="icon">💬</div><h3>What would you like to know?</h3>'
-            "<p>Answers come only from your documents, with sources. Ask the same question twice to see the "
-            "⚡ cache hit.</p></div>",
-            unsafe_allow_html=True,
-        )
-        cols = st.columns(2)
-        for i, s in enumerate(SUGGESTIONS):
-            if cols[i % 2].button(s, key=f"sugg_{i}", width="stretch"):
-                st.session_state.pending = s
+    with thread:
+        welcome = st.empty()
+        if not messages:
+            with welcome.container():
+                markup('<div class="om-welcome"><h1>What do you want to know?</h1>'
+                       "<p>Answers come only from your documents, and always show their sources.</p></div>")
+                for row in (0, 2):
+                    for col, i in zip(st.columns(2), (row, row + 1), strict=True):
+                        if col.button(SUGGESTIONS[i], key=f"sugg_{i}", width="stretch"):
+                            st.session_state.pending = SUGGESTIONS[i]
+        for i, m in enumerate(messages):
+            with st.chat_message(m["role"]):
+                result = m.get("result") or {}
+                if result.get("agent_searches"):
+                    markup(agent_steps(result["agent_searches"]))
+                st.markdown(m["content"])
+                if result:
+                    render_meta(result, f"{st.session_state.conv_id}_{i}")
 
-    for i, m in enumerate(messages):
-        with st.chat_message(m["role"], avatar="🧑‍💻" if m["role"] == "user" else "🧠"):
-            st.markdown(m["content"])
-            if m.get("result"):
-                render_meta(m["result"], f"{st.session_state.conv_id}_{i}")
-
-    prompt = st.chat_input("Ask about your documents…") or st.session_state.pop("pending", None)
+    prompt = st.chat_input("Ask about your documents") or st.session_state.pop("pending", None)
     if not prompt:
         return
 
+    welcome.empty()
     history = [{"role": m["role"], "content": m["content"]} for m in messages][-6:]
     conv_id = ensure_chat_id()
     messages.append({"role": "user", "content": prompt})
-    with st.chat_message("user", avatar="🧑‍💻"):
-        st.markdown(prompt)
-
-    with st.chat_message("assistant", avatar="🧠"):
-        final: dict = {}
-
-        def tokens():
-            with _client(300.0) as client, client.stream(
-                "POST", "/query/stream", json={"question": prompt, "history": history, "conversation_id": conv_id}
-            ) as response:
-                response.raise_for_status()
-                for line in response.iter_lines():
-                    if not line:
-                        continue
-                    event = json.loads(line)
-                    if event["type"] == "token":
-                        yield event["text"]
-                    elif event["type"] == "done":
-                        final.update(event["result"])
-
-        placeholder = st.empty()
-        try:
-            with st.spinner("Searching your documents…"), placeholder.container():
-                streamed = st.write_stream(tokens())
-        except Exception as exc:  # noqa: BLE001
-            placeholder.empty()
-            st.error(_api_error(exc))
-            messages.pop()
-            return
-        answer = final.get("answer") or (streamed if isinstance(streamed, str) else "")
-        # The API's final answer wins: it may replace an empty or failed stream.
-        placeholder.markdown(answer)
-        final["question"] = prompt
-        messages.append({"role": "assistant", "content": answer, "result": final})
-        render_meta(final, f"{st.session_state.conv_id}_{len(messages) - 1}")
+    with thread:
+        with st.chat_message("user"):
+            st.markdown(prompt)
+        with st.chat_message("assistant"):
+            status, text = st.empty(), st.empty()
+            try:
+                with st.spinner("Working on it"):
+                    final = stream_answer(prompt, history, conv_id, mode, status, text)
+            except Exception as exc:  # noqa: BLE001
+                status.empty()
+                text.empty()
+                st.error(_api_error(exc))
+                messages.pop()
+                return
+            # The API's final answer wins: a guard may have replaced what was streamed.
+            status.markdown(agent_steps(final.get("agent_searches") or []), unsafe_allow_html=True)
+            text.markdown(final["answer"])
+            final["question"] = prompt
+            messages.append({"role": "assistant", "content": final["answer"], "result": final})
+            render_meta(final, f"{st.session_state.conv_id}_{len(messages) - 1}")
     fetch_summary.clear()
 
 
 def documents_page() -> None:
-    hero(fetch_summary())
-    left, right = st.columns([1, 1.6], gap="large")
+    page_title("Documents", "OpsMind answers only from what is listed here.")
+    st.write("")
+    left, right = st.columns([1, 1.7], gap="large")
 
     with left:
-        st.subheader("Upload")
+        heading("Add files")
         files = st.file_uploader(
             "PDF, Word, Markdown, text or HTML", accept_multiple_files=True,
             type=["pdf", "docx", "md", "txt", "html", "htm"],
         )
-        if st.button("Index files", type="primary", disabled=not files, width="stretch"):
-            with st.spinner("Reading, chunking and embedding…"):
+        if st.button("Add to knowledge base", type="primary", disabled=not files, width="stretch"):
+            with st.spinner("Reading and indexing"):
                 try:
                     with _client(300.0) as client:
                         response = client.post(
@@ -420,20 +479,16 @@ def documents_page() -> None:
                 st.error(_api_error(exc))
 
     with right:
-        st.subheader("Knowledge base")
         try:
             docs = fetch_documents()
         except Exception as exc:  # noqa: BLE001
             st.error(_api_error(exc))
             return
+        heading("Knowledge base")
         if not docs:
-            st.info("No documents yet. Upload a file or load the samples.")
+            st.info("No documents yet. Add a file or load the sample runbooks.")
             return
-        a, b, c = st.columns(3)
-        a.markdown(card("Documents", str(len(docs))), unsafe_allow_html=True)
-        b.markdown(card("Chunks", str(sum(d["chunks"] for d in docs))), unsafe_allow_html=True)
-        c.markdown(card("Uploaded", str(sum(d["source"] == "upload" for d in docs))), unsafe_allow_html=True)
-        st.write("")
+        st.caption(f"{len(docs)} documents, {sum(d['chunks'] for d in docs)} searchable chunks")
         table = pd.DataFrame([
             {
                 "Title": d["title"],
@@ -445,12 +500,14 @@ def documents_page() -> None:
         ])
         st.dataframe(table, hide_index=True, width="stretch")
         labels = {f"{d['title']} ({d['source']})": d["doc_id"] for d in docs}
-        choice = st.selectbox("Remove a document", ["—"] + list(labels))
-        if choice != "—" and st.button("🗑️ Delete", type="secondary"):
+        with st.container(horizontal=True, vertical_alignment="bottom"):
+            choice = st.selectbox("Remove a document", list(labels), index=None, placeholder="Choose a document")
+            remove = st.button("Remove", icon=":material/delete:", disabled=choice is None)
+        if remove and choice:
             try:
                 with _client() as client:
                     client.delete(f"/documents/{labels[choice]}").raise_for_status()
-                st.success(f"Removed {choice}. Cached answers were cleared.")
+                st.toast(f"Removed {choice}.", icon=":material/check:")
                 refresh()
                 st.rerun()
             except Exception as exc:  # noqa: BLE001
@@ -458,61 +515,65 @@ def documents_page() -> None:
 
 
 def alerts_section() -> None:
-    st.subheader("Alerts")
     data = fetch_alerts()
-    if data is None:
-        st.warning("Could not load alerts from the API.")
-        return
-    a, b, c, d = st.columns([1, 1, 1, 1.3])
-    a.markdown(card("🔴 Firing now", str(len(data["active"])), "from Prometheus"), unsafe_allow_html=True)
-    b.markdown(card("🔥 Fired", str(data["fired_total"]), "total alerts fired"), unsafe_allow_html=True)
-    c.markdown(card("✅ Resolved", str(data["resolved_total"]), "total alerts resolved"), unsafe_allow_html=True)
-    with d:
-        st.markdown(
-            '<div class="om-card"><div class="k">Try it</div><div class="s" style="margin:4px 0 8px;">'
-            "Fires a real Prometheus alert. A popup appears in about 30s, and it resolves after about 2 min."
-            "</div></div>",
-            unsafe_allow_html=True,
-        )
-        if st.button("🔔 Fire test alert", width="stretch", disabled=data.get("test_alert_active")):
+    with st.container(key="alertbar", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+        heading("Alerts")
+        if st.button("Fire a test alert", icon=":material/notifications:",
+                     disabled=data is None or bool(data.get("test_alert_active")),
+                     help="Fires a real Prometheus alert. A popup appears in about 30 seconds, and it resolves "
+                          "about 2 minutes later."):
             try:
                 with _client() as client:
                     client.post("/alerts/test", params={"minutes": 1}).raise_for_status()
-                st.toast("Test alert requested. Watch for the popup.", icon="⏳")
+                st.toast("Test alert requested. The popup appears in about 30 seconds.", icon=":material/schedule:")
             except Exception as exc:  # noqa: BLE001
-                st.toast(_api_error(exc), icon="⚠️")
-    st.write("")
+                st.toast(_api_error(exc), icon=":material/error:")
+    if data is None:
+        st.warning("Could not load alerts from the API.")
+        return
+    firing = len(data["active"])
+    cards([
+        ("Firing now", firing, "needs attention" if firing else "all quiet", "bad" if firing else "good"),
+        ("Fired", data["fired_total"], "total so far"),
+        ("Resolved", data["resolved_total"], "total so far"),
+    ])
     if data["events"]:
         table = pd.DataFrame([
             {
                 "When": datetime.fromtimestamp(e["received_at"]).strftime("%d %b %H:%M:%S"),
-                "Status": "🔥 Fired" if e["status"] == "firing" else "✅ Resolved",
+                "Status": "Fired" if e["status"] == "firing" else "Resolved",
                 "Alert": e["name"],
                 "Severity": e["severity"],
                 "Summary": e["summary"],
             }
             for e in data["events"]
         ])
-        st.dataframe(table, hide_index=True, width="stretch", height=min(38 * (len(table) + 1), 320))
-    else:
-        st.info("No alerts yet. All 16 Prometheus rules are quiet.")
+        st.dataframe(table, hide_index=True, width="stretch", height=min(36 * (len(table) + 1), 290))
+
+
+def latency_bars(lat: dict[str, float]) -> None:
+    names = {"embed": "Embedding", "search": "Search", "rerank": "Rerank", "llm": "Model", "total": "Total",
+             "cache": "Cache hit", "smalltalk": "Small talk", "tool": "Agent tool"}
+    peak = max(lat.values()) or 1
+    markup("".join(
+        f'<div class="om-bar"><div>{esc(names.get(stage, stage))}</div><div class="track">'
+        f'<div class="fill {"good" if stage == "cache" else ""}" style="width:{max(ms / peak * 100, 1):.1f}%"></div></div>'
+        f'<div class="n">{duration(ms)}</div></div>'
+        for stage, ms in sorted(lat.items(), key=lambda kv: -kv[1])
+    ))
 
 
 def monitoring_page() -> None:
+    with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+        page_title("Monitoring", "Counted since the API last started.")
+        if st.button("Refresh", icon=":material/refresh:"):
+            refresh()
     summary = fetch_summary()
-    hero(summary)
-    top = st.columns([4, 1])
-    top[0].subheader("Live metrics")
-    if top[1].button("↻ Refresh", width="stretch"):
-        refresh()
-        st.rerun()
     if not summary:
         st.error(f"Cannot reach the OpsMind API at {API_BASE}.")
         return
-
     m = summary["metrics"]
-    ratio = m.get("cache_hit_ratio")
-    fb_total = m["feedback_up"] + m["feedback_down"]
+    votes = m["feedback_up"] + m["feedback_down"]
 
     def pct(v: float | None, digits: int = 0) -> str:
         return f"{v:.{digits}%}" if v is not None else "—"
@@ -520,88 +581,54 @@ def monitoring_page() -> None:
     def secs(v: float | None) -> str:
         return f"{v:.1f} s" if v is not None else "—"
 
-    cards = [
-        ("Questions answered", str(m["questions_answered"]), "since API start"),
-        ("Cache hit ratio", pct(ratio), f"{m['cache_hits']} hits / {m.get('cache_lookups', 0)} lookups"),
-        ("Time to first token", secs(m.get("avg_first_token_seconds")),
-         f"p95 {secs(m.get('p95_first_token_seconds'))}, what users feel"),
-        ("p95 full answer", secs(m.get("p95_answer_seconds")), "95% of answers finish faster"),
-        ("Grounded answers", pct(m.get("grounded_ratio")), "answers that cite a source"),
-        ("LLM speed", f"{m['tokens_per_second']} tok/s" if m.get("tokens_per_second") else "—",
-         f"{m.get('tokens_generated', 0):,} tokens generated"),
-        ("5xx error rate", pct(m.get("http_error_ratio"), 1), f"{m.get('http_requests', 0):,} HTTP requests"),
-        ("Feedback", f"👍 {m['feedback_up']}  👎 {m['feedback_down']}",
-         f"{m['feedback_up'] / fb_total:.0%} positive" if fb_total else "no votes yet"),
-    ]
-    for row in (cards[:4], cards[4:]):
-        for col, (k, v, s) in zip(st.columns(4), row, strict=True):
-            col.markdown(card(k, v, s), unsafe_allow_html=True)
-        st.write("")
-
-    outcomes = m.get("outcomes") or {}
-    if outcomes:
-        labels = {"llm": "🧠 LLM", "cache": "⚡ Cache", "declined": "🛡️ Declined",
-                  "smalltalk": "💬 Small talk", "extractive": "📄 Extractive"}
-        total_q = sum(outcomes.values()) or 1
-        st.caption("How questions were answered")
-        for col, (k, v) in zip(st.columns(len(outcomes)), sorted(outcomes.items(), key=lambda kv: -kv[1]),
-                               strict=True):
-            col.markdown(card(labels.get(k, k), str(v), f"{v / total_q:.0%} of questions"), unsafe_allow_html=True)
-        st.write("")
-    st.caption(
-        f"🚫 {m['no_answer']} declined · ↩️ {m['llm_fallbacks']} LLM fallbacks · "
-        f"🔑 {m.get('auth_failures', 0)} bad API keys · ⏱️ {m.get('rate_limited', 0)} rate-limited"
-    )
+    cards([
+        ("Questions answered", m["questions_answered"], f"{m['no_answer']} declined"),
+        ("Cache hit ratio", pct(m.get("cache_hit_ratio")), f"{m['cache_hits']} of {m.get('cache_lookups', 0)} lookups"),
+        ("Time to first word", secs(m.get("avg_first_token_seconds")), f"p95 {secs(m.get('p95_first_token_seconds'))}"),
+        ("Full answer, p95", secs(m.get("p95_answer_seconds")), "95% finish faster"),
+        ("Answers with a source", pct(m.get("grounded_ratio")), f"{m['llm_fallbacks']} model fallbacks"),
+        ("Model speed", f"{m['tokens_per_second']} tok/s" if m.get("tokens_per_second") else "—",
+         f"{m.get('tokens_generated', 0):,} tokens written"),
+        ("Server error rate", pct(m.get("http_error_ratio"), 1), f"{m.get('http_requests', 0):,} requests"),
+        ("Positive feedback", pct(m["feedback_up"] / votes if votes else None), f"{votes} votes"),
+    ])
 
     alerts_section()
 
     left, right = st.columns([1.5, 1], gap="large")
     with left:
-        st.subheader("Average latency by stage")
+        heading("Average time per step")
         lat = m.get("avg_latency_ms_by_stage") or {}
         if lat:
-            peak = max(lat.values()) or 1
-            rows = "".join(
-                f'<div style="display:flex;align-items:center;gap:10px;margin:7px 0;font-size:.86rem;">'
-                f'<div style="width:80px;color:#94a3b8;">{stage}</div>'
-                f'<div style="flex:1;background:#1f2937;border-radius:6px;height:14px;">'
-                f'<div style="width:{max(ms / peak * 100, 1.5):.1f}%;height:14px;border-radius:6px;'
-                f'background:{"linear-gradient(90deg,#059669,#34d399)" if stage == "cache" else "linear-gradient(90deg,#6d28d9,#a78bfa)"};"></div></div>'
-                f'<div style="width:90px;text-align:right;font-variant-numeric:tabular-nums;">'
-                f'{f"{ms:.1f} ms" if ms < 1000 else f"{ms / 1000:.2f} s"}</div></div>'
-                for stage, ms in sorted(lat.items(), key=lambda kv: -kv[1])
-            )
-            st.markdown(f'<div class="om-card">{rows}</div>', unsafe_allow_html=True)
-            if "cache" in lat and "total" in lat:
-                st.success(
-                    f"⚡ Cache hits answer in **{lat['cache']:.0f} ms** vs **{lat['total'] / 1000:.1f} s** "
-                    f"for a full answer, about {lat['total'] / max(lat['cache'], 0.1):,.0f}× faster."
-                )
+            latency_bars(lat)
         else:
-            st.info("Ask a question to see latency.")
+            st.caption("Ask a question to see timings.")
     with right:
-        st.subheader("Dependencies")
-        for name, d in summary["dependencies"].items():
-            st.markdown(f"{'🟢' if d['ok'] else '🔴'} **{name.title()}** {'' if d['ok'] else d.get('error') or ''}")
-        st.markdown(f"🔐 **API auth** {'enabled' if summary.get('auth_enabled') else 'off'}")
-        st.divider()
-        st.markdown("[📈 Grafana dashboard](http://localhost:3000) · [🔥 Prometheus](http://localhost:9090) · "
-                    "[🚨 Alertmanager](http://localhost:9093)")
+        heading("Services")
+        rows = [(name.title(), d["ok"], "running" if d["ok"] else "unavailable")
+                for name, d in summary["dependencies"].items()]
+        rows.append(("API key check", summary.get("auth_enabled"), "on" if summary.get("auth_enabled") else "off"))
+        rows.append(("Blocked requests", True,
+                     f"{m.get('auth_failures', 0)} bad keys, {m.get('rate_limited', 0)} rate-limited"))
+        markup("".join(
+            f'<div class="om-row"><span class="om-dot {"" if ok else "warn"}"></span>{esc(name)}'
+            f'<span class="r">{esc(note)}</span></div>'
+            for name, ok, note in rows
+        ))
+        st.markdown("[Grafana](http://localhost:3000) · [Prometheus](http://localhost:9090) · "
+                    "[Alertmanager](http://localhost:9093)")
 
 
 # ---------- App ----------
 
 if login_gate():
-    with st.sidebar:
-        st.markdown(
-            '<div class="om-brand"><div class="logo">🧠</div><div><div class="name">OpsMind</div>'
-            '<div class="tag">Ops knowledge assistant</div></div></div>',
-            unsafe_allow_html=True,
-        )
-    alert_watch()
+    st.logo(Path(__file__).parent / "logo.svg", size="large")
     nav = st.navigation([
-        st.Page(chat_page, title="Chat", icon="💬", default=True),
-        st.Page(documents_page, title="Documents", icon="📚"),
-        st.Page(monitoring_page, title="Monitoring", icon="📊"),
+        st.Page(chat_page, title="Chat", icon=":material/chat_bubble:", default=True),
+        st.Page(documents_page, title="Documents", icon=":material/folder:"),
+        st.Page(monitoring_page, title="Monitoring", icon=":material/monitoring:"),
     ])
+    alert_watch()
     nav.run()
+    with st.sidebar:
+        markup(status_line(fetch_summary()))

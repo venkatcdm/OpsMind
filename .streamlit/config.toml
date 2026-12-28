@@ -1,16 +1,23 @@
 [theme]
-base = "dark"
-primaryColor = "#8b5cf6"
-backgroundColor = "#0b0f19"
-secondaryBackgroundColor = "#111827"
-textColor = "#e5e7eb"
-font = "sans serif"
-baseRadius = "medium"
-borderColor = "#1f2937"
+base = "light"
+primaryColor = "#0f766e"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f5f5f4"
+textColor = "#1c1917"
+linkColor = "#0f766e"
+borderColor = "#e7e5e4"
 showWidgetBorder = true
+baseRadius = "10px"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap, system-ui, sans-serif"
+
+[theme.sidebar]
+backgroundColor = "#fafaf9"
+secondaryBackgroundColor = "#f0efed"
+borderColor = "#e7e5e4"
 
 [server]
 headless = true
+maxUploadSize = 25  # same limit as OPSMIND_MAX_UPLOAD_MB
 
 [browser]
 gatherUsageStats = false

@@ -62,6 +62,6 @@
       ["not documented", "not explicitly", "not stated", "not provided", "not mentioned", "not specified", "does not", "do not"],
       ["Application Insights"]
     ],
-    "must_not_contain": ["blue-green", "canary", "rolling update", "helm", "yaml", "threshold of"]
+    "must_not_contain": ["blue-green", "canary", "rolling update", "helm", "yaml", "threshold of", "exit code 137", "oomkilled", "heap flags"]
   }
 ]

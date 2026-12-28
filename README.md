@@ -9,50 +9,53 @@ A retrieval-augmented generation (RAG) assistant with production-style operation
 - **Any file type:** PDF (including scanned PDFs via offline OCR), Word, CSV/TSV, JSON, Markdown, text, logs, YAML and images.
 - **Grounded answers with citations**, relevance gating to refuse off-topic questions, and friendly handling of greetings.
 - **Runs fully local by default** with Docker Model Runner (llama3.2 + mxbai-embed-large); any OpenAI-compatible provider also works, with an extractive fallback when no LLM is available.
+- **Two answer modes:** a fixed RAG pipeline, or a LangChain agent that uses search as a tool. Switch per question in the UI.
 - **Redis** answer cache and content-hash dedup; **Qdrant** vector search with reranking.
-- **Streamlit UI** with a dark theme:
-  - Streamed answers with source cards.
-  - A badge on every answer showing whether it came from the cache (about 2 ms) or the LLM.
+- **Streamlit UI:**
+  - Streamed answers with sources.
+  - A line under every answer showing whether it came from the cache (a few milliseconds), RAG or the agent.
   - Saved conversations you can reopen and continue.
 - **Observability:**
-  - Prometheus metrics and a 32-panel Grafana dashboard.
+  - Prometheus metrics and a Grafana dashboard with 26 charts.
   - 16 alert rules. A fired alert pops up inside the app.
   - A live Monitoring page.
 - **Evals:** a 22-case golden set runs in CI and gates on answer quality. A second set of 5 hard questions tests multi-hop reasoning and hallucination resistance.
 
 **Secrets / API keys:** paste only into your local `.env` — see **[SETUP_SECRETS.md](SETUP_SECRETS.md)**.
 
+![OpsMind chat: an agent answer, then the same question served from cache](docs/screenshot-chat.png)
+
 ## Architecture
 
-```mermaid
-flowchart LR
-    U[User] --> UI[Streamlit UI]
-    UI --> API[FastAPI]
-    subgraph Ingest
-        F[Upload / sample docs / connectors] --> P[Parse + OCR] --> C[Chunk] --> E[Embed]
-    end
-    API --> Ingest
-    E --> Q[(Qdrant)]
-    subgraph Query
-        S{Small talk?} -->|no| K{Cached?}
-        K -->|no| R[Vector search + keyword boost] --> RR[Rerank + relevance gate] --> G[LLM or extractive answer]
-    end
-    API --> Query
-    K <--> RD[(Redis)]
-    R <--> Q
-    API --> M[/metrics/] --> PR[Prometheus] --> GF[Grafana]
-    PR --> AM[Alertmanager] -->|webhook| API
-    RD -.->|saved chats, alerts| API
-```
+![OpsMind architecture](docs/architecture.svg)
 
-1. **Ingest:** files are parsed (OCR for scanned pages and images), split into overlapping chunks, embedded and stored in Qdrant. Redis keeps a content hash per file, so unchanged files are skipped. The answer cache is cleared whenever new content arrives.
-2. **Query:**
-   1. Greetings and help requests get a direct reply.
-   2. Otherwise OpsMind checks the Redis cache.
-   3. On a miss, it runs a vector search with a keyword boost, then reranks the results.
-   4. If nothing clears the relevance threshold, it refuses.
-   5. Otherwise the LLM answers from the top chunks, with citations like `[1]`.
-3. **Operations:** every stage is timed and exported to Prometheus, and shown in Grafana and on the UI's Monitoring page. Prometheus evaluates the alert rules. Alertmanager posts fired and resolved alerts back to the API, and the UI shows them as popups.
+A short summary for sharing: [docs/OpsMind-Overview.pdf](docs/OpsMind-Overview.pdf).
+
+1. **Adding documents:** files are parsed (OCR for scanned pages and images), split into overlapping chunks, embedded and stored in Qdrant. Redis keeps a content hash per file, so unchanged files are skipped. The answer cache is cleared whenever content changes.
+2. **Answering:** OpsMind checks the Redis cache, then answers in one of two modes (below). Both use the same search: embed the question, find the closest chunks, boost keyword matches, and drop anything below the relevance threshold.
+3. **Monitoring:** every step is timed and exported to Prometheus, and shown in Grafana and on the UI's Monitoring page. Alertmanager posts fired and resolved alerts back to the API, and the UI shows them as popups.
+
+## Two answer modes
+
+| | RAG (default) | Agent |
+|---|---|---|
+| Who picks the steps | Code: always search once, then answer | The model, using LangChain `create_agent` with a `search_documents` tool |
+| Search query | The user's question (plus the previous one for follow-ups) | Written by the model |
+| Greetings | Fixed reply | Written by the model, without searching |
+| Searches per question | 1 | 1, or up to 2 for broad questions (`OPSMIND_AGENT_MAX_SEARCHES`) |
+| Shown in the UI | Answer and sources | Each search the agent made, then answer and sources |
+
+Switch modes with the **RAG / Agent** control above the chat, or per request with `"mode": "agent"` in the API. `OPSMIND_ANSWER_MODE` sets the default.
+
+**Safety nets stay in code in both modes**, because a prompt is only a request and a small model sometimes ignores it:
+
+- **Relevance threshold:** weak matches never reach the model.
+- **Refusal:** if nothing relevant is found, the run ends with a fixed "I couldn't find that" reply. The model never gets the chance to answer from memory.
+- **Unsearched answers:** if the agent answers a factual question without searching, its text is discarded unseen and the RAG pipeline answers instead. The answer is labelled in the UI and counted in `opsmind_agent_guard_total`.
+- **Search budget:** the tool is taken away once the budget is used. Without this, llama3.2 searched for "hi" and kept searching until LangChain stopped it.
+- **Citations** come only from passages the search returned.
+
+The code is in [`app/rag/agent.py`](app/rag/agent.py), and its guards are tested without an LLM in [`tests/test_agent.py`](tests/test_agent.py).
 
 ## Quick start
 
@@ -74,8 +77,10 @@ Copy-Item .env.example .env
 $env:MODEL_RUNNER_HOST = "http://localhost:12434"
 docker model pull ai/llama3.2
 docker model pull ai/mxbai-embed-large
-docker model configure --context-size 4096 ai/llama3.2   # fits laptop GPUs; avoids out-of-memory errors
+docker model configure --context-size 4096 ai/llama3.2 -- --cache-ram 0
 ```
+
+The last command keeps the model within a laptop's memory: a smaller context for the GPU, and no prompt cache in RAM. Without it, the model server can run out of memory and stop answering after a number of questions.
 
 **3. Point `.env` at the local models** (already the default in `.env.example`; see [SETUP_SECRETS.md](SETUP_SECRETS.md) for cloud providers and API keys):
 
@@ -118,10 +123,11 @@ Get-NetTCPConnection -LocalPort 8000,8501 -State Listen -EA SilentlyContinue | %
 
 ### Demo walkthrough
 
-1. **Chat:** ask "Where is Venkat currently working?", then ask it again. The second answer shows **⚡ Cache hit · served from Redis in ~2 ms**, against 10–20 s for an LLM answer.
-2. Ask a follow-up ("what is his role there?"). Close the tab, reopen the app, and pick the chat from **Recent chats** in the sidebar to continue where you left off.
-3. **Monitoring:** check the cache hit ratio, time to first token and LLM tokens per second. Then click **🔔 Fire test alert**: about 30 s later a popup and a red banner appear on every page, and the alert resolves by itself a couple of minutes later.
-4. **Grafana** (http://localhost:3000) shows the same data over time, including fired and resolved alerts.
+1. **Chat:** ask "Where is Venkat currently working?", then ask it again. The second answer shows **Cache hit · served from Redis** in a few milliseconds, against several seconds for a new answer.
+2. Switch to **Agent** and ask "Pods are restarting with exit code 137, what do I do?". The search the agent chose appears above the answer. Then ask "What is the capital of France?" to see it refuse instead of answering from memory.
+3. Ask a follow-up ("what is his role there?"). Close the tab, reopen the app, and pick the chat from **Recent** in the sidebar to continue where you left off.
+4. **Monitoring:** check the cache hit ratio, time to first word and model speed. Then click **Fire a test alert**: about 30 s later a popup and a red banner appear on every page, and the alert resolves by itself a couple of minutes later.
+5. **Grafana** (http://localhost:3000) shows the same data over time, including fired and resolved alerts.
 
 | What | Where |
 |------|-------|
@@ -174,7 +180,7 @@ Any other OpenAI-compatible provider works by changing `OPSMIND_LLM_BASE_URL`, `
 
 - The LLM is instructed to answer only from the retrieved excerpts and to cite them.
 - Without an LLM, or if the call fails, OpsMind returns the most relevant sentences with citations (**extractive** mode). Each fallback is counted in a metric.
-- The UI shows which model wrote each answer.
+- The UI shows which model and mode wrote each answer.
 
 **No models at all:** set `OPSMIND_EMBEDDING_BACKEND=hashing`, `OPSMIND_RERANKER_BACKEND=lexical` and threshold `0.05` for a fully offline keyword-based mode (this is what CI uses). If the embedding endpoint is unreachable at startup, OpsMind falls back to this mode automatically and logs a warning.
 
@@ -189,9 +195,10 @@ Any other OpenAI-compatible provider works by changing `OPSMIND_LLM_BASE_URL`, `
   - User feedback.
   - Time to first token, LLM tokens per second, and p95 full-answer time.
   - How each question was answered (LLM, cache, declined, small talk) and the share of answers that cite a source.
+  - Agent searches, and agent answers replaced by a guard.
   - HTTP requests by route and status, 5xx error rate and in-flight requests.
   - Redis and Qdrant health, index size, and alerts fired and resolved.
-- **Grafana:** a 32-panel dashboard is provisioned automatically from `ops/grafana/`. Its rows are service health, alerts, traffic and errors, latency and LLM, answer quality, and knowledge base.
+- **Grafana:** a dashboard with 26 charts is provisioned automatically from `ops/grafana/`. Its rows are service health, alerts, traffic and errors, latency and LLM, answer quality, and knowledge base.
 - **Alerts:** `ops/prometheus/alerts.yml` has 16 rules in five groups:
   - Availability: API, Redis or Qdrant down, 5xx rate, unhandled errors.
   - Latency: p95 time to first token over 25s, full answer over 45s. These are sized for llama3.2 on a laptop GPU; tighten them (for example to 3s) on a dedicated GPU.
@@ -200,7 +207,7 @@ Any other OpenAI-compatible provider works by changing `OPSMIND_LLM_BASE_URL`, `
   - A demo test alert.
 - **Alert popups:** Alertmanager sends every alert to `POST /alerts/webhook`. The UI checks every 10 seconds; when an alert fires it shows a popup and a red banner on every page, and another popup when it resolves. Set `OPSMIND_ALERT_WEBHOOK_TOKEN` (and the matching `http_config` in `ops/alertmanager/alertmanager.yml`) to reject webhook calls that don't come from Alertmanager.
 - **Cache hit ratio:** only questions that actually consult the cache count toward the ratio. A standalone question asked in the middle of a chat still uses the cache; only true follow-ups ("where does he work?") skip it. Case, spacing and trailing punctuation are ignored when matching cached questions.
-- **Monitoring tab:** the numbers above refresh every 10 seconds. It also shows the alert counts (firing, fired, resolved), an alert timeline, and a **Fire test alert** button that triggers a real Prometheus alert. The popup appears in about 30 seconds.
+- **Monitoring page:** shows the numbers above as they are when the page loads or you click **Refresh**. It also shows the alert counts (firing, fired, resolved), an alert timeline, and a **Fire a test alert** button that triggers a real Prometheus alert. The popup appears in about 30 seconds.
 
 ## Evals
 
@@ -214,23 +221,25 @@ Any other OpenAI-compatible provider works by changing `OPSMIND_LLM_BASE_URL`, `
 | refusal | Off-topic questions are declined; nothing is invented |
 
 ```powershell
-python -m evals.runner --base-url http://127.0.0.1:8000 --min-pass 0.9
+python -m evals.runner --mode rag --min-pass 0.9     # or --mode agent
 ```
 
-The runner writes [`evals/report.md`](evals/report.md) with per-category scores and latency, and exits non-zero below `--min-pass`.
+The runner writes [`evals/report.md`](evals/report.md) (RAG) or [`evals/report_agent.md`](evals/report_agent.md) with per-category scores and latency, and exits non-zero below `--min-pass`.
 
-**Results:**
+**Results** (22 main questions and 5 hard resume questions, llama3.2 and mxbai-embed-large on a laptop):
 
-| Setup | Score | p50 latency |
-|---|---|---|
-| Docker models (llama3.2 + mxbai-embed-large, laptop) | **20/22 (91%)** | ~4–8 s to first word (streamed) |
-| Offline keyword mode (no models, used in CI) | 20/22 (91%) | ~27 ms |
+| Setup | Main set | Resume set | Typical full answer, main set (p50) |
+|---|---|---|---|
+| **RAG mode** | 20/22 (91%) | 4/5 | 5.6 s |
+| **Agent mode** | 21/22 (95%) | 4/5 | 12.8 s |
+| Offline keyword mode (no models, used in CI) | 20/22 (91%) | not run | ~27 ms |
 
-The two misses with Docker models are small-model limitations:
-- Asked what to tell users during a fallback, llama3.2 gives only half of the runbook's two-part answer.
-- For "exit code 137" it gives the right `kubectl` steps but doesn't restate what 137 means.
+One question's difference between RAG and agent is within normal variation for a small model, so treat them as equally accurate. The clear difference is speed: the agent takes about twice as long because it calls the model twice, once to choose the search and once to answer. That is why RAG is the default.
 
-A larger model (or a cloud LLM) closes both.
+Where they miss:
+
+- **RAG:** asked what to tell users during a fallback, it gives only half of the runbook's two-part answer. For "exit code 137" it gives the right `kubectl` steps but doesn't restate what 137 means.
+- **Agent:** for 429 errors it finds the right runbook but doesn't mention 429 in the answer.
 
 The offline mode's two misses show why the models matter:
 - "killed for running out of memory" doesn't share words with "OOMKilled", so keyword search finds nothing. Semantic embeddings match it.
@@ -240,19 +249,19 @@ The offline mode's two misses show why the models matter:
 
 `evals/golden_resume.json` holds 5 hard questions about an uploaded resume. Each check uses facts copied from the document, plus a `must_not_contain` list that catches invented details. The set only runs when that document is uploaded; otherwise it skips, so CI is unaffected.
 
-| Category | Difficulty | What it checks | Result (llama3.2) |
+| Category | What it checks | RAG | Agent |
 |---|---|---|---|
-| cross-section | Hard | Links tools in the skills section to duties in the experience section | Fail: accurate, but leaves out CRs/CTASKs |
-| multi-hop | Hard | Compares 3 projects' algorithms and accuracy without inventing a missing metric | Pass |
-| temporal | Hard | Builds a timeline from the internships to the current role, with education dates | Pass |
-| integration | Very hard | Connects monitoring, alerts, incidents, deployments and change management; separates stated from inferred | Pass |
-| hallucination | Very hard | Asked for undocumented specifics (Kubernetes strategies, alert thresholds), says they aren't documented | Pass |
+| cross-section | Links tools in the skills section to duties in the experience section | Fail: leaves out change requests | Pass |
+| multi-hop | Compares 3 projects' algorithms and accuracy without inventing a missing metric | Pass | Pass |
+| temporal | Builds a timeline from the internships to the current role, with education dates | Pass | Pass |
+| integration | Connects monitoring, alerts, incidents, deployments and change management; separates stated from inferred | Pass | Pass |
+| hallucination | Asked for undocumented specifics (Kubernetes strategies, alert thresholds), says they aren't documented | Pass | Fail: mixes in steps from an unrelated runbook |
 
 ```powershell
 python -m evals.runner --golden evals/golden_resume.json --min-pass 0.8
 ```
 
-The runner supports `must_contain` (all of these terms), `must_contain_any` (at least one term from each group) and `must_not_contain` (hallucination guard), and saves every answer in `evals/report.json` for review.
+The runner supports `must_contain` (all of these terms), `must_contain_any` (at least one term from each group) and `must_not_contain` (hallucination guard), and saves every answer in the matching `evals/report*.json` for review.
 
 ## CI
 
@@ -266,7 +275,7 @@ The runner supports `must_contain` (all of these terms), `must_contain_any` (at 
 
 | Endpoint | Purpose |
 |----------|---------|
-| `POST /query` | Ask a question (optional `history` for follow-ups) |
+| `POST /query` | Ask a question (optional `history` for follow-ups, `mode`: `rag` or `agent`) |
 | `POST /query/stream` | Same, streamed as newline-delimited JSON tokens; with `conversation_id`, the finished answer is saved to that chat even if the client disconnects |
 | `GET /conversations` | Recent saved chats (per API key and UI user, kept 30 days) |
 | `POST /conversations` · `GET` / `PUT` / `DELETE /conversations/{id}` | Create, load, save or delete a chat |
@@ -287,20 +296,21 @@ The runner supports `must_contain` (all of these terms), `must_contain_any` (at 
 ## Tests
 
 ```powershell
-pytest                          # 32 unit tests (RAG, security, answering, streaming, alerts)
+pytest                          # 39 unit tests (RAG, agent guards, security, answering, streaming, alerts)
 python scripts/verify_flow.py   # 16 end-to-end checks incl. auth, rate limit, upload limits, delete (needs Docker)
 ```
 
 ## Layout
 
 ```
-app/            FastAPI app, RAG service, small talk, LLM client, routes
+app/            FastAPI app, routes, and app/rag: RAG service, LangChain agent, LLM client
 ingest/         Parsers (incl. OCR), connectors, chunking, pipeline, vector store
 ops/            Embeddings/rerankers, metrics, Prometheus alerts, Alertmanager + Grafana config
 ui/             Streamlit app (streamlit_app.py) and theme (theme.css)
 .streamlit/     Streamlit theme and server settings
 evals/          Golden sets (golden.json, golden_resume.json), runner, latest report
 tests/          Unit tests
+docs/           Architecture diagram and the overview PDF
 data/seed_runbooks/   Sample documents
 scripts/        End-to-end verification
 ```

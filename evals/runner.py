@@ -5,7 +5,7 @@ Checks per case:
   smalltalk  the bot replied conversationally instead of searching
   refuse     the bot declined and cited nothing (no hallucinated answer)
 
-Writes evals/report.md and evals/report.json, and exits non-zero when the
+Writes evals/report*.md and .json (one pair per case set and mode), and exits non-zero when the
 pass rate is below --min-pass so CI can gate on answer quality.
 """
 
@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 
 from app.config import get_settings
+from app.rag.service import _NOT_FOUND
 
 EVALS_DIR = Path(__file__).parent
 GOLDEN = EVALS_DIR / "golden.json"
@@ -44,10 +45,13 @@ def check(case: dict, body: dict) -> tuple[bool, str]:
         if invented:
             return False, f"answer states things the document does not say: {invented}"
         return True, f"cited {case['source']}"
+    agent = str(model).startswith("agent:")
     if expect == "smalltalk":
-        return model == "smalltalk", f"model={model}"
+        ok = model == "smalltalk" or (agent and not body.get("agent_searches"))
+        return ok, f"model={model}, searches={body.get('agent_searches')}"
     if expect == "refuse":
-        ok = model == "none" and not urls
+        # An agent reply with no sources only counts if it actually declines; it may have answered from memory.
+        ok = not urls and (model == "none" or (agent and bool(_NOT_FOUND.search(answer))))
         return ok, "refused" if ok else f"answered anyway (model={model}, cited {urls})"
     return False, f"unknown expectation {expect!r}"
 
@@ -69,13 +73,13 @@ async def unindexed_sources(base_url: str, cases: list[dict]) -> set[str]:
     return {s for s in needed if not any(u.endswith(s) for u in urls)}
 
 
-async def run_cases(base_url: str, cases: list[dict]) -> list[dict]:
+async def run_cases(base_url: str, cases: list[dict], mode: str) -> list[dict]:
     results = []
     async with httpx.AsyncClient(base_url=base_url, timeout=300.0, headers=_headers()) as client:
         (await client.post("/ingest/seed")).raise_for_status()
         for case in cases:
             t0 = time.perf_counter()
-            response = await client.post("/query", json={"question": case["question"]})
+            response = await client.post("/query", json={"question": case["question"], "mode": mode})
             latency_ms = (time.perf_counter() - t0) * 1000
             response.raise_for_status()
             body = response.json()
@@ -89,6 +93,8 @@ async def run_cases(base_url: str, cases: list[dict]) -> list[dict]:
                 "answer": body.get("answer"),
                 "model": body.get("model"),
                 "cache_hit": body.get("cache_hit"),
+                "agent_searches": body.get("agent_searches"),
+                "agent_guard": body.get("agent_guard"),
                 "latency_ms": round(latency_ms, 1),
             })
     return results
@@ -114,13 +120,13 @@ def summarize(results: list[dict]) -> dict:
     }
 
 
-def write_report(summary: dict, results: list[dict]) -> str:
+def write_report(summary: dict, results: list[dict], name: str, mode: str) -> None:
     headline = (
         f"**{summary['passed']}/{summary['total']} passed ({summary['pass_rate']:.0%})** — "
         f"latency p50 {summary['latency_ms']['p50']} ms, p95 {summary['latency_ms']['p95']} ms"
     )
     lines = [
-        "# OpsMind eval report",
+        f"# OpsMind eval report ({mode} mode)",
         "",
         headline,
         "",
@@ -147,17 +153,17 @@ def write_report(summary: dict, results: list[dict]) -> str:
             f"| {mark} | {r['id']} | {r['question']} | {r['detail']} | {r['latency_ms']} |"
         )
     report = "\n".join(lines) + "\n"
-    (EVALS_DIR / "report.md").write_text(report, encoding="utf-8")
-    (EVALS_DIR / "report.json").write_text(
+    (EVALS_DIR / f"{name}.md").write_text(report, encoding="utf-8")
+    (EVALS_DIR / f"{name}.json").write_text(
         json.dumps({"summary": summary, "results": results}, indent=2), encoding="utf-8"
     )
-    return report
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--min-pass", type=float, default=0.9, help="fail below this pass rate")
+    parser.add_argument("--mode", choices=["rag", "agent"], default="rag", help="answer mode to evaluate")
     parser.add_argument("--golden", type=Path, default=GOLDEN, help="case file to run")
     args = parser.parse_args()
 
@@ -166,16 +172,17 @@ def main() -> None:
     if missing_docs:
         print(f"Skipped: upload {sorted(missing_docs)} first; these cases need it indexed.")
         raise SystemExit(0)
-    results = asyncio.run(run_cases(args.base_url, cases))
+    results = asyncio.run(run_cases(args.base_url, cases, args.mode))
     for r in results:
         print(f"{'PASS' if r['passed'] else 'FAIL'} [{r['category']}] {r['question']} — {r['detail']}")
     summary = summarize(results)
-    write_report(summary, results)
+    name = args.golden.stem.replace("golden", "report") + ("_agent" if args.mode == "agent" else "")
+    write_report(summary, results, name, args.mode)
     print(f"\n{summary['passed']}/{summary['total']} passed ({summary['pass_rate']:.0%})")
     for cat, s in summary["categories"].items():
         print(f"  {cat}: {s['passed']}/{s['total']}")
     print(f"  latency p50 {summary['latency_ms']['p50']} ms, p95 {summary['latency_ms']['p95']} ms")
-    print(f"Report written to {EVALS_DIR / 'report.md'}")
+    print(f"Report written to {EVALS_DIR / name}.md")
     raise SystemExit(0 if summary["pass_rate"] >= args.min_pass else 1)
 
 

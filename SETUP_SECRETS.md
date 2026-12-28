@@ -46,7 +46,7 @@ OPSMIND_RERANKER_BACKEND=lexical
 2. Settings → **AI** → tick **Enable Docker Model Runner** and **Enable host-side TCP support** (port 12434) → Apply & restart.
 3. If the chat model fails with `ErrorOutOfDeviceMemory` (laptop GPU), shrink its context window:
    ```powershell
-   $env:MODEL_RUNNER_HOST="http://localhost:12434"; docker model configure --context-size 4096 ai/llama3.2
+   $env:MODEL_RUNNER_HOST="http://localhost:12434"; docker model configure --context-size 4096 ai/llama3.2 -- --cache-ram 0
    ```
 4. Use the "local models" block from `.env.example` in your `.env` and restart the API.
 

@@ -17,6 +17,10 @@ QUESTIONS = Counter(
     "opsmind_questions_total", "Questions by how they were answered",
     ["outcome"],  # cache, llm, extractive, declined, smalltalk
 )
+AGENT_TOOL_CALLS = Counter("opsmind_agent_tool_calls_total", "search_documents calls made by the agent")
+AGENT_GUARD = Counter(
+    "opsmind_agent_guard_total", "Agent answers overridden by a code guard", ["reason"]  # unsearched, error
+)
 CACHE_HITS = Counter("opsmind_cache_hits_total", "Query cache hits")
 CACHE_MISSES = Counter("opsmind_cache_misses_total", "Query cache misses")
 
