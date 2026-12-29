@@ -38,6 +38,7 @@ jobs:
       OPSMIND_REDIS_URL: redis://localhost:6379/0
       OPSMIND_EMBEDDING_BACKEND: hashing
       OPSMIND_RERANKER_BACKEND: lexical
+      OPSMIND_RETRIEVAL_SCORE_THRESHOLD: 0.05
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -81,7 +82,7 @@ jobs:
           OPSMIND_EMBEDDING_BACKEND: hashing
           OPSMIND_RERANKER_BACKEND: lexical
         run: |
-          printf 'OPSMIND_API_KEYS=ci-key\nOPSMIND_API_KEY=ci-key\nOPSMIND_EMBEDDING_BACKEND=hashing\nOPSMIND_RERANKER_BACKEND=lexical\n' > .env
+          printf 'OPSMIND_API_KEYS=ci-key\nOPSMIND_API_KEY=ci-key\nOPSMIND_EMBEDDING_BACKEND=hashing\nOPSMIND_RERANKER_BACKEND=lexical\nOPSMIND_RETRIEVAL_SCORE_THRESHOLD=0.05\nOPSMIND_LLM_BASE_URL=\n' > .env
           docker compose --profile app up -d --build --wait --wait-timeout 300
       - name: Smoke test through the container
         run: |
