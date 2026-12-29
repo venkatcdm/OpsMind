@@ -11,6 +11,7 @@ from app.middleware import RequestContextMiddleware
 from app.routes import alerts as alerts_routes
 from app.routes import conversations as conversations_routes
 from app.routes import documents as documents_routes
+from app.routes import evals as evals_routes
 from app.routes import ingest as ingest_routes
 from app.routes import ops as ops_routes
 from app.routes import query as query_routes
@@ -67,6 +68,7 @@ def create_app() -> FastAPI:
     app.include_router(query_routes.router, dependencies=protected)
     app.include_router(documents_routes.router, dependencies=protected)
     app.include_router(conversations_routes.router, dependencies=protected)
+    app.include_router(evals_routes.router, dependencies=protected)
     return app
 
 

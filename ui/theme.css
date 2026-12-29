@@ -94,6 +94,15 @@
 .om-row:last-child { border-bottom: 0; }
 .om-row .r { margin-left: auto; color: var(--muted); font-size: .8rem; }
 
+/* Evals */
+.om-versus { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 10px 0 12px; }
+.om-split { display: flex; gap: 2px; height: 8px; border-radius: 4px; overflow: hidden; margin: 8px 0; background: var(--soft); }
+.om-split .good { background: #22c55e; } .om-split .warn { background: #f59e0b; } .om-split .bad { background: #ef4444; }
+.om-src .q { font-size: .82rem; color: var(--muted); border-left: 2px solid var(--line); padding-left: 10px; margin-top: 8px; }
+.om-fact { display: flex; gap: 10px; align-items: baseline; font-size: .85rem; color: var(--body); padding: 3px 0; }
+.om-fact > div > span { color: var(--muted); font-size: .78rem; margin-left: 8px; }
+.om-note { font-size: .8rem; color: var(--muted); padding: 3px 0; }
+
 /* Firing alert banner */
 .om-alert { display: flex; gap: 10px; align-items: baseline; border: 1px solid var(--bad-line); background: var(--bad-soft);
   color: #7f1d1d; border-radius: 10px; padding: 9px 14px; font-size: .87rem; margin-bottom: 6px; }

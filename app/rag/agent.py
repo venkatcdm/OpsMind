@@ -22,7 +22,7 @@ from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 
 from app.rag import smalltalk
-from app.rag.llm import _llm_key, llm_configured
+from app.rag.llm import _llm_key, date_prompt, format_excerpts, llm_configured
 from app.rag.service import RagService, _citations, _is_broad, _query_cache_key
 from ops.metrics import (
     AGENT_GUARD,
@@ -104,9 +104,7 @@ class _Run:
                 return "No new excerpts. Answer from the excerpts you already have."
             start = len(self.chunks) + 1
             self.chunks.extend(new)
-            return "\n\n".join(
-                f"[{i}] (from \"{c.get('title')}\")\n{c.get('text')}" for i, c in enumerate(new, start=start)
-            )
+            return format_excerpts(new, start)
 
         return search_documents
 
@@ -163,7 +161,7 @@ class AgentService:
         return create_agent(
             model=self.model,
             tools=[run.make_tool()],
-            system_prompt=AGENT_PROMPT.format(titles=titles),
+            system_prompt=AGENT_PROMPT.format(titles=titles) + date_prompt(),
             middleware=[_Guards(run)],
         )
 

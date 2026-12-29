@@ -31,26 +31,29 @@ class Settings(BaseSettings):
 
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     reranker_model: str = "BAAI/bge-reranker-base"
+    # HF token: downloads embedding/reranker weights and auth for the Inference router (SETUP_SECRETS.md).
     hf_api_token: str | None = Field(default=None)
 
-    # Any OpenAI-compatible /chat/completions endpoint (see SETUP_SECRETS.md)
+    # Any OpenAI-compatible /chat/completions endpoint (default: Hugging Face Inference router)
     llm_base_url: str = "https://router.huggingface.co/v1"
     llm_api_key: str | None = None
     llm_model: str = "Qwen/Qwen2.5-7B-Instruct"
-    llm_timeout_seconds: float = 30.0
+    llm_timeout_seconds: float = 90.0
+    # Writes and grades evaluation questions; empty = llm_model. A stronger model here gives fairer grades.
+    eval_model: str | None = None
     # Default mode; each request can override it.
     # rag: fixed retrieve-then-answer pipeline. agent: LangChain agent that calls retrieval as a tool.
     answer_mode: Literal["rag", "agent"] = "rag"
     agent_max_searches: int = 2
-    # auto | hashing | openai (any OpenAI-compatible /embeddings, e.g. Docker Model Runner)
+    # auto | hashing | openai (auto = sentence-transformers on this machine when HF hub is reachable)
     embedding_backend: str = "auto"
     embedding_base_url: str | None = None  # defaults to llm_base_url
     embedding_api_key: str | None = None
     # auto | lexical | cross_encoder | none (rank by vector similarity only)
-    reranker_backend: str = "auto"
+    reranker_backend: str = "lexical"
 
-    # Hashing embeddings score differently than ST models — keep lower default
-    retrieval_score_threshold: float = 0.05
+    # bge-small on-topic chunks typically score 0.55–0.85; run scripts/calibrate_threshold.py after model changes
+    retrieval_score_threshold: float = 0.42
     # Share of meaningful question words that must appear in a chunk (lexical reranker only)
     min_lexical_relevance: float = 0.34
     # Without a reranker, chunks down to (threshold - context_slack) are passed to the LLM

@@ -1,6 +1,35 @@
 # OpsMind — secrets and API keys (you fill these in)
 
-Only paste real values into your local **`.env`** file (never commit `.env`). Everything else in OpsMind runs without these keys using **local hashing embeddings**, **lexical rerank**, **extractive answers**, and the **sample documents**.
+Only paste real values into your local **`.env`** file (never commit `.env`). The sections below list what each variable is for and where to get it.
+
+---
+
+## Hugging Face token (recommended for answers + search)
+
+OpsMind’s default setup uses Hugging Face for **writing answers** and for **downloading embedding weights**:
+
+| Variable | What to put |
+|----------|-------------|
+| `OPSMIND_HF_API_TOKEN` | Token from [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens). A **read** token is enough for model downloads and the Inference router. |
+
+With that token in `.env`, also keep the defaults from `.env.example`:
+
+```
+OPSMIND_LLM_BASE_URL=https://router.huggingface.co/v1
+OPSMIND_LLM_MODEL=Qwen/Qwen2.5-7B-Instruct
+OPSMIND_EMBEDDING_BACKEND=auto
+OPSMIND_EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
+```
+
+- **Answers** go to Hugging Face’s OpenAI-compatible router. The token is sent only to `*.huggingface.co` (see `app/rag/llm.py`).
+- **Embeddings** run on your machine via `sentence-transformers` the first time you start the API (the token is used only to download `BAAI/bge-small-en-v1.5`).
+- **Document text** for search stays local in Qdrant. Only **questions and retrieved excerpts** are sent to the chat model when it writes an answer.
+
+**Optional:** set `OPSMIND_LLM_API_KEY` instead of `OPSMIND_HF_API_TOKEN` if you use a different provider (OpenAI, Azure, Groq, etc.) — see below.
+
+**After you change `OPSMIND_EMBEDDING_MODEL`:** restart the API and re-upload documents (or run **Add to knowledge base** / **Load sample runbooks**) so Qdrant gets vectors from the new model. Each model uses its own collection name automatically.
+
+**Check it worked:** ask a question in Chat. Under the answer you should see `RAG · …` or `Agent · …` with a model name like `Qwen/Qwen2.5-7B-Instruct`, **not** `Extractive fallback`. On **Monitoring**, “Answers are written by: LLM” should be on.
 
 ---
 
@@ -14,102 +43,61 @@ Generate a long random key in PowerShell:
 
 | Variable | What to put |
 |----------|-------------|
-| `OPSMIND_API_KEYS` | The key(s) the API accepts. Comma-separate several to rotate: add the new key, switch clients, then remove the old one. |
-| `OPSMIND_API_KEY` | The key the UI and the eval runner send — one of the keys above. |
+| `OPSMIND_API_KEYS` | The key(s) the API accepts. Comma-separate several to rotate. |
+| `OPSMIND_API_KEY` | The key the UI and eval runner send — one of the keys above. |
 | `OPSMIND_UI_USERNAME` / `OPSMIND_UI_PASSWORD` | Login for the web UI. Set both to turn on the login page. |
-| `GRAFANA_ADMIN_PASSWORD` | Grafana admin password (default `admin` — change it). Set `GRAFANA_ANONYMOUS_VIEW=false` to require login for viewing too. |
+| `GRAFANA_ADMIN_PASSWORD` | Grafana admin password (default `admin` — change it). |
 
-With `OPSMIND_API_KEYS` empty the API logs a warning and accepts everyone — fine on your laptop, never on a server. `/healthz`, `/readyz` and `/metrics` stay open for the orchestrator and Prometheus; keep them on an internal network.
-
-## Alert notifications (optional)
-
-Edit `ops/alertmanager/alertmanager.yml`: uncomment the Slack or email receiver, paste the webhook URL or SMTP details, and set `route.receiver` to it. Restart with `docker compose restart alertmanager`.
+With `OPSMIND_API_KEYS` empty the API logs a warning and accepts everyone — fine on your laptop, not on a server.
 
 ---
 
-## Corporate network note (Hugging Face blocked)
+## Other LLM providers (instead of Hugging Face)
 
-If downloads from `huggingface.co` are filtered (common on corp networks), OpsMind **auto-falls back** to local hashing embeddings. You do **not** need a key for that.
+| Provider | `OPSMIND_LLM_BASE_URL` | `OPSMIND_LLM_MODEL` | `OPSMIND_LLM_API_KEY` |
+|----------|------------------------|---------------------|-----------------------|
+| **Azure OpenAI** | `https://<resource>.openai.azure.com/openai/v1` | deployment name, e.g. `gpt-4o-mini` | Azure Portal → Keys |
+| **OpenAI** | `https://api.openai.com/v1` | `gpt-4o-mini` | [platform.openai.com/api-keys](https://platform.openai.com/api-keys) |
+| **Groq** | `https://api.groq.com/openai/v1` | `llama-3.1-8b-instant` | [console.groq.com/keys](https://console.groq.com/keys) |
 
-Optional override in `.env`:
+Embeddings can stay on `OPSMIND_EMBEDDING_BACKEND=auto` with `OPSMIND_HF_API_TOKEN` for downloads only.
+
+---
+
+## Corporate network (Hugging Face blocked)
+
+If `huggingface.co` is filtered, OpsMind falls back to **local hashing embeddings** at startup and logs a warning. For fully offline dev (same as CI):
 
 ```
 OPSMIND_EMBEDDING_BACKEND=hashing
 OPSMIND_RERANKER_BACKEND=lexical
+OPSMIND_RETRIEVAL_SCORE_THRESHOLD=0.05
+OPSMIND_LLM_BASE_URL=
 ```
 
----
-
-## Easiest: local models in Docker (no keys at all)
-
-1. Docker Desktop → **Models** → pull **`ai/llama3.2`** (answers) and **`ai/mxbai-embed-large`** (search).
-2. Settings → **AI** → tick **Enable Docker Model Runner** and **Enable host-side TCP support** (port 12434) → Apply & restart.
-3. If the chat model fails with `ErrorOutOfDeviceMemory` (laptop GPU), shrink its context window:
-   ```powershell
-   $env:MODEL_RUNNER_HOST="http://localhost:12434"; docker model configure --context-size 4096 ai/llama3.2 -- --cache-ram 0
-   ```
-4. Use the "local models" block from `.env.example` in your `.env` and restart the API.
-
-No API key is needed, and documents never leave your machine. Answers take a few seconds on a CPU.
-
-## LLM from a cloud provider (alternative)
-
-Without these, OpsMind shows the most relevant passages instead of a written answer. Any provider with an OpenAI-compatible `/chat/completions` API works — pick **one** row and paste the three values into `.env`, then restart the API.
-
-| Provider | `OPSMIND_LLM_BASE_URL` | `OPSMIND_LLM_MODEL` | `OPSMIND_LLM_API_KEY` |
-|----------|------------------------|---------------------|-----------------------|
-| **Azure OpenAI** (likely allowed on a corporate network) | `https://<your-resource>.openai.azure.com/openai/v1` | your **deployment name**, e.g. `gpt-4o-mini` | Azure Portal → your OpenAI resource → Keys and Endpoint |
-| **OpenAI** | `https://api.openai.com/v1` | `gpt-4o-mini` | [platform.openai.com/api-keys](https://platform.openai.com/api-keys) |
-| **Groq** (free tier) | `https://api.groq.com/openai/v1` | `llama-3.1-8b-instant` | [console.groq.com/keys](https://console.groq.com/keys) |
-| **Hugging Face** (blocked on your current network) | `https://router.huggingface.co/v1` | `Qwen/Qwen2.5-7B-Instruct` | [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) |
-| **Ollama** (runs on your laptop, no key) | `http://localhost:11434/v1` | e.g. `llama3.2` (after `ollama pull llama3.2`) | leave empty |
-
-Check it worked: the **Monitoring** tab shows "Answers are written by: LLM (…)", and each chat answer says "written by: <model>". If the LLM call fails, OpsMind falls back to passages and counts it under "Answers without LLM".
+You still get search and extractive answers; there is no cloud LLM without another provider from the table above.
 
 ---
 
-## SharePoint connector (optional)
+## Alert notifications (optional)
 
-| Variable | Where to get it |
-|----------|-----------------|
-| `OPSMIND_SHAREPOINT_TENANT_ID` | Azure Portal → Microsoft Entra ID → Overview → Tenant ID |
-| `OPSMIND_SHAREPOINT_CLIENT_ID` | App registration → Application (client) ID |
-| `OPSMIND_SHAREPOINT_CLIENT_SECRET` | App registration → Certificates & secrets → New client secret |
-| `OPSMIND_SHAREPOINT_SITE_URL` | Full site URL, e.g. `https://contoso.sharepoint.com/sites/OnCallRunbooks` |
-| `OPSMIND_SHAREPOINT_DRIVE_PATH` | Folder inside the default drive, e.g. `/Runbooks` |
-
-App registration needs **Microsoft Graph** application permissions (admin consent): `Sites.Read.All` or delegated `Sites.Read.All` / `Files.Read.All` depending on your setup.
+Edit `ops/alertmanager/alertmanager.yml`: uncomment Slack or email, set `route.receiver`, restart `docker compose restart alertmanager`.
 
 ---
 
-## Google Drive connector (optional)
+## SharePoint / Google Drive / Confluence (optional)
 
-| Variable | Where to get it |
-|----------|-----------------|
-| `OPSMIND_GOOGLE_SERVICE_ACCOUNT_JSON` | Path to a service account JSON key file from [Google Cloud Console](https://console.cloud.google.com/) → IAM → Service accounts → Keys |
-| `OPSMIND_GOOGLE_DRIVE_FOLDER_ID` | Drive folder ID from the folder URL |
-
-Share the Drive folder with the service account email (`...@....iam.gserviceaccount.com`).
-
----
-
-## Confluence connector (optional)
-
-| Variable | Where to get it |
-|----------|-----------------|
-| `OPSMIND_CONFLUENCE_URL` | Base URL, e.g. `https://yourcompany.atlassian.net/wiki` |
-| `OPSMIND_CONFLUENCE_EMAIL` | Atlassian account email |
-| `OPSMIND_CONFLUENCE_API_TOKEN` | [Atlassian API tokens](https://id.atlassian.com/manage-profile/security/api-tokens) |
-
-Optional: `OPSMIND_CONFLUENCE_SPACE_KEY` to limit sync to one space.
+See the connector tables in the previous version of this file in git history, or the variable names in `.env.example`. Each connector returns `needs_credentials` until configured.
 
 ---
 
 ## Quick check
 
 ```powershell
-# Copy template, then edit .env
-copy .env.example .env
+Copy-Item .env.example .env
+# Edit .env: set OPSMIND_HF_API_TOKEN=hf_...
 ```
 
-Restart the API after changing `.env`.
+Restart the API after any `.env` change.
+
+For a full list of features (UI tabs, agent guards, evals, monitoring), see the **Features and capabilities** section in [README.md](README.md) and [docs/OpsMind-Overview.pdf](docs/OpsMind-Overview.pdf).

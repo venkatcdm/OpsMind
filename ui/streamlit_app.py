@@ -154,14 +154,23 @@ def answer_meta(result: dict) -> str:
         out.append(chip("No search needed"))
     elif model.startswith("agent:"):
         out.append(chip(f"Agent · {took}", "accent"))
+    elif model == "extractive":
+        out.append(chip(f"Extractive fallback · {took}", "warn"))
     else:
         out.append(chip(f"RAG · {took}", "accent"))
-    if result.get("agent_guard"):
-        out.append(chip("Guard used the RAG pipeline instead", "warn"))
+    guard = result.get("agent_guard")
+    if guard == "unsearched":
+        out.append(chip("Agent skipped search — RAG answered instead", "warn"))
+    elif guard == "error":
+        out.append(chip("Agent failed — RAG answered instead", "warn"))
+    elif guard:
+        out.append(chip("RAG pipeline used instead of agent", "warn"))
     if ":" in model:
         out.append(f"<span>{esc(model.split(':', 1)[1])}</span>")
     if result.get("top_score") is not None and result.get("citations"):
         out.append(f"<span>relevance {result['top_score']:.2f}</span>")
+    if model == "extractive" and not guard:
+        out.append("<span>LLM unavailable — check OPSMIND_HF_API_TOKEN in SETUP_SECRETS.md</span>")
     return f'<div class="om-meta">{"".join(out)}</div>'
 
 
@@ -619,6 +628,181 @@ def monitoring_page() -> None:
                     "[Alertmanager](http://localhost:9093)")
 
 
+# ---------- Evals ----------
+
+VERDICTS = {1: ("Correct", "good"), 0: ("Wrong", "bad")}
+
+
+def fetch_runs() -> list[dict]:
+    with _client(15.0) as client:
+        response = client.get("/evals/runs")
+        response.raise_for_status()
+        return response.json()["runs"]
+
+
+def fetch_run(run_id: str) -> dict:
+    with _client(15.0) as client:
+        response = client.get(f"/evals/runs/{run_id}")
+        response.raise_for_status()
+        return response.json()
+
+
+def eval_action(path: str, body: dict | None = None) -> dict | None:
+    try:
+        with _client(15.0) as client:
+            response = client.post(path, json=body)
+            response.raise_for_status()
+            return response.json()
+    except Exception as exc:  # noqa: BLE001
+        st.toast(_api_error(exc), icon=":material/error:")
+        return None
+
+
+def verdict(score: float) -> str:
+    text, tone = VERDICTS.get(score, (f"Partly right · {score:.0%}", "warn"))
+    return chip(text, tone)
+
+
+def eval_headline(summary: dict) -> str:
+    rag, agent = summary["rag"], summary["agent"]
+    faster, ratio = ("RAG", agent["latency_ms"] / max(rag["latency_ms"], 1))
+    if ratio < 1:
+        faster, ratio = "Agent", 1 / ratio
+    speed = f"{faster} was {ratio:.1f}x faster." if ratio >= 1.1 else "Both took about the same time."
+    if rag["score"] == agent["score"]:
+        return f"Both modes scored the same. {speed}"
+    better = "RAG" if rag["score"] > agent["score"] else "Agent"
+    return f"{better} mode scored higher in this run. {speed}"
+
+
+def compare_modes(summary: dict) -> None:
+    columns = []
+    for mode, name in MODES.items():
+        s = summary[mode]
+        parts = "".join(
+            f'<div class="{tone}" style="flex:{s[key]}"></div>'
+            for key, tone in (("correct", "good"), ("partial", "warn"), ("wrong", "bad")) if s[key]
+        )
+        columns.append(
+            f'<div class="om-card"><div class="k">{name}</div><div class="v">{s["score"]:.0%}</div>'
+            f'<div class="om-split">{parts}</div><div class="s">{s["correct"]} correct, {s["partial"]} partly right, '
+            f'{s["wrong"]} wrong</div><div class="s">Typical answer: {duration(s["latency_ms"])}</div></div>'
+        )
+    markup(f'<div class="om-versus">{"".join(columns)}</div>')
+
+
+def eval_answer(mode: str, r: dict) -> None:
+    markup(f'<div class="om-meta"><b>{MODES[mode]}</b>{verdict(r["score"])}<span>{duration(r["latency_ms"])}</span></div>')
+    if r["searches"]:
+        markup(agent_steps(r["searches"]))
+    with st.container(border=True):
+        st.markdown(r["answer"])
+    marks = "".join(
+        f'<div class="om-fact"><span class="om-dot {"" if f["stated"] else "bad"}"></span>'
+        f'<div>{esc(f["fact"])}<span>{esc("found" if f["stated"] else "missing")}</span></div></div>'
+        for f in r.get("facts") or []
+    )
+    if r.get("wrong_claim"):
+        marks += (f'<div class="om-fact"><span class="om-dot bad"></span><div>{esc(r["wrong_claim"])}'
+                  "<span>contradicts the document</span></div></div>")
+    if r.get("note"):
+        marks += f'<div class="om-note">{esc(r["note"])}</div>'
+    if r.get("guard") == "unsearched":
+        marks += '<div class="om-note">Agent skipped search; RAG pipeline answered.</div>'
+    elif r.get("guard") == "error":
+        marks += '<div class="om-note">Agent failed; RAG pipeline answered.</div>'
+    if r["cited"]:
+        marks += f'<div class="om-note">Cited: {esc(", ".join(r["cited"]))}</div>'
+    markup(marks)
+
+
+def eval_question(number: int, item: dict) -> None:
+    scores = {m: item["results"][m]["score"] for m in MODES}
+    icon = ":material/check_circle:" if min(scores.values()) == 1 else ":material/error:"
+    with st.expander(f"**{number}.** {item['question']}", icon=icon):
+        markup(f'<div class="om-meta">{chip(item["level"].capitalize())}{chip(item["skill"].capitalize())}'
+               f'<span>from {esc(item["title"])}</span></div>')
+        markup(f'<div class="om-src"><div class="t">Expected answer</div><div class="x">{esc(item["expected"])}</div>'
+               + "".join(f'<div class="q">{esc(e)}</div>' for e in item["evidence"]) + "</div>")
+        for col, mode in zip(st.columns(2, gap="medium"), MODES, strict=True):
+            with col:
+                eval_answer(mode, item["results"][mode])
+
+
+def eval_results(run: dict) -> None:
+    done = [i for i in run["items"] if i["graded"]]
+    if run.get("error"):
+        (st.error if run["status"] == "failed" else st.warning)(run["error"])
+    if not done:
+        if run["status"] == "stopped":
+            st.info("This run was stopped before any question was finished.")
+        return
+    if run["status"] != "running":
+        heading(eval_headline(run["summary"]))
+    compare_modes(run["summary"])
+    heading("Questions")
+    for n, item in enumerate(done, start=1):
+        eval_question(n, item)
+    skipped = f" {run['rejected']} draft questions failed the checks and were not used." if run["rejected"] else ""
+    st.caption(f"Answered by {run['model']}, searched with {run['embedding_model']}, written and graded by "
+               f"{run['judge']}.{skipped} A model does the grading, so open a question to check a verdict yourself.")
+
+
+@st.fragment(run_every=4)
+def live_run(run_id: str) -> None:
+    try:
+        run = fetch_run(run_id)
+    except Exception as exc:  # noqa: BLE001
+        st.error(_api_error(exc))
+        return
+    if run["status"] != "running":
+        st.rerun()
+    finished = sum(i["graded"] for i in run["items"])
+    st.progress(finished / run["requested"], text=f"{run['stage']} · {finished} of {run['requested']} finished")
+    eval_results(run)
+
+
+def evals_page() -> None:
+    page_title("Evals", "New hard questions are written from your documents on every run, then both modes answer them.")
+    try:
+        runs = fetch_runs()
+    except Exception as exc:  # noqa: BLE001
+        st.error(_api_error(exc))
+        return
+    active = next((r for r in runs if r["status"] == "running"), None)
+    with st.container(key="evalbar", horizontal=True, vertical_alignment="bottom"):
+        count = st.number_input("Questions", 1, 20, 5, width=130, disabled=active is not None)
+        if active:
+            if st.button("Stop", icon=":material/stop:"):
+                eval_action("/evals/stop")
+                st.rerun()
+        elif st.button("Run evaluation", type="primary", icon=":material/play_arrow:"):
+            started = eval_action("/evals/runs", {"questions": int(count)})
+            if started:
+                st.session_state.pop("eval_pick", None)
+                st.rerun()
+    if active:
+        live_run(active["id"])
+        return
+    if not runs:
+        st.info("No evaluations yet. A run takes a few minutes on a laptop, and you can leave this page while it works.")
+        return
+
+    def label(r: dict) -> str:
+        when = datetime.fromtimestamp(r["started_at"]).strftime("%d %b, %H:%M")
+        if not r["summary"]:
+            return f"{when} · {r['status']}"
+        s = r["summary"]
+        return f"{when} · {r['questions']} questions · RAG {s['rag']['score']:.0%}, Agent {s['agent']['score']:.0%}"
+
+    by_id = {r["id"]: r for r in runs}
+    picked = st.selectbox("Results", list(by_id), format_func=lambda i: label(by_id[i]), key="eval_pick")
+    try:
+        eval_results(fetch_run(picked))
+    except Exception as exc:  # noqa: BLE001
+        st.error(_api_error(exc))
+
+
 # ---------- App ----------
 
 if login_gate():
@@ -626,6 +810,7 @@ if login_gate():
     nav = st.navigation([
         st.Page(chat_page, title="Chat", icon=":material/chat_bubble:", default=True),
         st.Page(documents_page, title="Documents", icon=":material/folder:"),
+        st.Page(evals_page, title="Evals", icon=":material/fact_check:"),
         st.Page(monitoring_page, title="Monitoring", icon=":material/monitoring:"),
     ])
     alert_watch()

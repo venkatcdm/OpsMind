@@ -88,6 +88,17 @@ class VectorStore:
             return []
         return sorted({p.payload.get("title") for p in points if p.payload and p.payload.get("title")})
 
+    async def all_chunks(self) -> list[dict]:
+        chunks: list[dict] = []
+        offset = None
+        while True:
+            points, offset = await self.client.scroll(
+                collection_name=self.collection, limit=512, offset=offset, with_payload=True, with_vectors=False
+            )
+            chunks.extend(dict(p.payload) for p in points if p.payload)
+            if offset is None:
+                return chunks
+
     async def list_documents(self) -> list[dict]:
         """One row per document with its chunk count, paging through the whole collection."""
         docs: dict[str, dict] = {}

@@ -1,4 +1,5 @@
 import logging
+import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -10,6 +11,7 @@ from qdrant_client import AsyncQdrantClient
 from app.config import Settings, get_settings
 from app.rag.agent import AgentService
 from app.rag.service import RagService
+from evals.dynamic import EvalRunner
 from ingest.connectors.seed import SeedConnector
 from ingest.pipeline import IngestPipeline
 from ops.embeddings import (
@@ -33,6 +35,7 @@ class AppState:
         self.ingest: IngestPipeline | None = None
         self.rag: RagService | None = None
         self.agent: AgentService | None = None
+        self.evals: EvalRunner | None = None
 
 
 def get_app_state(request: Request) -> AppState:
@@ -64,6 +67,10 @@ async def _build_embedder(settings: Settings) -> EmbeddingModel:
 async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Any], None]:
     state = AppState()
     settings = state.settings
+    if settings.hf_api_token:
+        # sentence-transformers and the HF hub read these; the token is never logged.
+        os.environ.setdefault("HF_TOKEN", settings.hf_api_token)
+        os.environ.setdefault("HUGGING_FACE_HUB_TOKEN", settings.hf_api_token)
 
     state.redis = redis.from_url(settings.redis_url, decode_responses=True)
     state.qdrant = AsyncQdrantClient(
@@ -83,6 +90,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Any], None]:
         state.ingest = IngestPipeline(settings, state.redis, state.qdrant, state.embedder)
         state.rag = RagService(settings, state.redis, state.qdrant, state.embedder, state.reranker)
         state.agent = AgentService(state.rag)
+        state.evals = EvalRunner(state.rag, state.agent)
         await state.ingest.ensure_ready()
         await state.rag.clear_query_cache()
 
@@ -94,6 +102,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[dict[str, Any], None]:
 
     yield {}
 
+    if state.evals is not None:
+        await state.evals.shutdown()
     if state.redis is not None:
         await state.redis.aclose()
     if state.qdrant is not None:

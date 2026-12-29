@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.config import Settings
+from app.rag.dates import add_durations, today_text
 from ops.embeddings import content_terms
 from ops.metrics import LLM_GENERATION_SECONDS, LLM_TOKENS
 
@@ -37,6 +38,12 @@ SYSTEM_PROMPT = (
     "invent facts."
 )
 
+DATE_PROMPT = (
+    "\n- Today is {today}. Lengths of time in brackets after a date range, like '(about 6 months)', are "
+    "already correct: use them and never calculate or guess your own. Work experience means jobs and "
+    "internships, not education or courses."
+)
+
 _CITATION = re.compile(r"\[(\d{1,2})\]")
 
 
@@ -50,11 +57,20 @@ def cited_indices(answer: str, n_chunks: int) -> list[int]:
     return seen
 
 
-def build_messages(question: str, chunks: list[dict], history: list[dict] | None = None) -> list[dict]:
-    context = "\n\n".join(
-        f"[{i}] (from \"{c.get('title')}\")\n{c.get('text')}" for i, c in enumerate(chunks, start=1)
+def date_prompt() -> str:
+    return DATE_PROMPT.format(today=today_text())
+
+
+def format_excerpts(chunks: list[dict], start: int = 1) -> str:
+    return "\n\n".join(
+        f"[{i}] (from \"{c.get('title')}\")\n{add_durations(c.get('text') or '')}"
+        for i, c in enumerate(chunks, start=start)
     )
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+
+
+def build_messages(question: str, chunks: list[dict], history: list[dict] | None = None) -> list[dict]:
+    context = format_excerpts(chunks)
+    messages = [{"role": "system", "content": SYSTEM_PROMPT + date_prompt()}]
     for turn in (history or [])[-4:]:
         if turn.get("role") in ("user", "assistant") and turn.get("content"):
             messages.append({"role": turn["role"], "content": str(turn["content"])[:1500]})
@@ -124,6 +140,21 @@ async def _chat_completion(
         LLM_TOKENS.inc(completion_tokens)
         LLM_GENERATION_SECONDS.inc(time.perf_counter() - t0)
     return data["choices"][0]["message"]["content"].strip()
+
+
+async def chat_json(settings: Settings, messages: list[dict], schema: dict, temperature: float = 0.0) -> dict:
+    """One reply that follows a JSON schema. Uses OPSMIND_EVAL_MODEL when set. Raises ValueError if it is cut off."""
+    url, headers, payload = _request(settings, messages, stream=False)
+    payload.update(
+        model=settings.eval_model or settings.llm_model,
+        temperature=temperature,
+        max_tokens=900,
+        response_format={"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}},
+    )
+    async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
+        response = await client.post(url, headers=headers, json=payload)
+        response.raise_for_status()
+    return json.loads(response.json()["choices"][0]["message"]["content"])
 
 
 async def stream_answer(

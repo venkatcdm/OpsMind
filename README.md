@@ -8,7 +8,7 @@ A retrieval-augmented generation (RAG) assistant with production-style operation
 
 - **Any file type:** PDF (including scanned PDFs via offline OCR), Word, CSV/TSV, JSON, Markdown, text, logs, YAML and images.
 - **Grounded answers with citations**, relevance gating to refuse off-topic questions, and friendly handling of greetings.
-- **Runs fully local by default** with Docker Model Runner (llama3.2 + mxbai-embed-large); any OpenAI-compatible provider also works, with an extractive fallback when no LLM is available.
+- **Hugging Face by default:** `Qwen/Qwen2.5-7B-Instruct` for answers, `BAAI/bge-small-en-v1.5` embeddings on your machine; any OpenAI-compatible provider also works, with an extractive fallback when the LLM is unavailable.
 - **Two answer modes:** a fixed RAG pipeline, or a LangChain agent that uses search as a tool. Switch per question in the UI.
 - **Redis** answer cache and content-hash dedup; **Qdrant** vector search with reranking.
 - **Streamlit UI:**
@@ -19,7 +19,7 @@ A retrieval-augmented generation (RAG) assistant with production-style operation
   - Prometheus metrics and a Grafana dashboard with 26 charts.
   - 16 alert rules. A fired alert pops up inside the app.
   - A live Monitoring page.
-- **Evals:** a 22-case golden set runs in CI and gates on answer quality. A second set of 5 hard questions tests multi-hop reasoning and hallucination resistance.
+- **Evals:** a 22-case golden set runs in CI; the **Evals** tab can run dynamic RAG vs agent comparisons on fresh questions from your documents.
 
 **Secrets / API keys:** paste only into your local `.env` — see **[SETUP_SECRETS.md](SETUP_SECRETS.md)**.
 
@@ -39,27 +39,75 @@ A short summary for sharing: [docs/OpsMind-Overview.pdf](docs/OpsMind-Overview.p
 
 | | RAG (default) | Agent |
 |---|---|---|
-| Who picks the steps | Code: always search once, then answer | The model, using LangChain `create_agent` with a `search_documents` tool |
-| Search query | The user's question (plus the previous one for follow-ups) | Written by the model |
-| Greetings | Fixed reply | Written by the model, without searching |
-| Searches per question | 1 | 1, or up to 2 for broad questions (`OPSMIND_AGENT_MAX_SEARCHES`) |
-| Shown in the UI | Answer and sources | Each search the agent made, then answer and sources |
+| Who picks the steps | **Code** — a fixed pipeline every time | **The model** — LangChain `create_agent` with a `search_documents` tool |
+| Search query | Your question (plus the previous user turn on follow-ups) | A query the model writes (e.g. names instead of "he") |
+| Greetings / help | Classified in code; no search | Model replies without searching |
+| Searches per question | Exactly **1** (when not cached or small talk) | **1**, or **2** for broad questions (`OPSMIND_AGENT_MAX_SEARCHES`) |
+| Speed | Faster — one retrieval + one LLM call | Slower — model may call search, then answer |
+| UI | Answer + sources | Search steps above the answer, then answer + sources |
 
-Switch modes with the **RAG / Agent** control above the chat, or per request with `"mode": "agent"` in the API. `OPSMIND_ANSWER_MODE` sets the default.
+Switch with the **RAG / Agent** toggle above the chat, or `"mode": "rag"|"agent"` in the API. `OPSMIND_ANSWER_MODE` is the default when omitted.
 
-**Safety nets stay in code in both modes**, because a prompt is only a request and a small model sometimes ignores it:
+### What RAG mode does (step by step)
 
-- **Relevance threshold:** weak matches never reach the model.
-- **Refusal:** if nothing relevant is found, the run ends with a fixed "I couldn't find that" reply. The model never gets the chance to answer from memory.
-- **Unsearched answers:** if the agent answers a factual question without searching, its text is discarded unseen and the RAG pipeline answers instead. The answer is labelled in the UI and counted in `opsmind_agent_guard_total`.
-- **Search budget:** the tool is taken away once the budget is used. Without this, llama3.2 searched for "hi" and kept searching until LangChain stopped it.
-- **Citations** come only from passages the search returned.
+All of this lives in [`app/rag/service.py`](app/rag/service.py) — predictable, easy to explain in an interview:
 
-The code is in [`app/rag/agent.py`](app/rag/agent.py), and its guards are tested without an LLM in [`tests/test_agent.py`](tests/test_agent.py).
+1. **Small talk** — greetings, thanks, and "what can you do?" are answered without searching ([`app/rag/smalltalk.py`](app/rag/smalltalk.py)).
+2. **Cache** — standalone questions hit Redis (`opsmind:query:*`); case, spacing and trailing `?` are normalised. Follow-ups like "where does **he** work?" skip the cache and include recent chat turns in the LLM prompt.
+3. **Retrieve** — embed the question (BGE locally), vector search in Qdrant (`retrieval_top_k`, default 20), **keyword boost** on overlaps, optional **rerank** (lexical by default), then **drop** chunks below `OPSMIND_RETRIEVAL_SCORE_THRESHOLD`. Broad questions get a few extra chunks of context.
+4. **Refuse** — if nothing passes the threshold, a **fixed** refusal is returned (`model: none`). The LLM is not called, so it cannot hallucinate.
+5. **Prepare excerpts** — retrieved text is numbered for citations; date ranges like `06/2026 – Present` get **pre-computed durations** so the model does not guess tenure ([`app/rag/dates.py`](app/rag/dates.py)).
+6. **LLM** — system prompt + excerpts + question; temperature 0.1; must cite `[1]`, `[2]`, … ([`app/rag/llm.py`](app/rag/llm.py)). On failure or missing API config → **extractive fallback** (best-matching sentences only — you will see `Extractive fallback` in the UI, not a full written answer).
+7. **Citations** — only indices the answer actually used; long answers that note one missing detail still cite the excerpts they used.
+8. **Cache write** — non-follow-up answers are stored in Redis for an hour.
+
+### What Agent mode adds
+
+The model decides **when** and **how** to call `search_documents`, but **code still enforces the rules** ([`app/rag/agent.py`](app/rag/agent.py)):
+
+- **Relevance threshold** inside the tool (same search as RAG).
+- **Refusal** when searches find nothing relevant.
+- **Unsearched guard** — if the model tries to answer a factual question **without** calling search, its draft is thrown away and **RAG mode runs instead**. The UI shows **"Agent skipped search — RAG answered instead"**. This stops answers from the model's memory (e.g. guessing an employer). It is **not** a bug; it is intentional.
+- **Error guard** — agent crash or malformed tool output → RAG answers instead (`Agent failed — RAG answered instead`).
+- **Search budget** — the tool is removed after 1 (or 2) searches so the model cannot loop.
+- **Streaming** — tokens are hidden until at least one search returned chunks.
+
+Guards are tested without a live LLM in [`tests/test_agent.py`](tests/test_agent.py).
+
+**If you see extractive bullets** ("Here's what I found in…") for both modes, the **chat LLM is not running** — set `OPSMIND_HF_API_TOKEN` (and restart the API). See [SETUP_SECRETS.md](SETUP_SECRETS.md).
+
+#### Why “Agent skipped search” appears sometimes
+
+The chat model must **call** the `search_documents` tool before answering a factual question. Tool calling is harder than plain chat; models often reply directly from general knowledge instead. OpsMind records whether search ran (`run.queries`). If the question is not small talk and **no search happened**, the agent’s draft is **discarded** and RAG answers so you still get a document-grounded reply. Greetings and “what can you do?” are allowed without search. A stronger instruct model (e.g. Qwen2.5-7B on HF) skips search less often than a tiny local model; RAG avoids the issue entirely because search is always step 1.
+
+## Features and capabilities
+
+Use this as the full checklist of what OpsMind ships. Deeper behaviour for RAG and agent is in the sections above; setup is in [SETUP_SECRETS.md](SETUP_SECRETS.md).
+
+| Area | What you get |
+|------|----------------|
+| **Documents** | Upload PDF (incl. scanned via OCR), Word, Markdown, text, HTML, CSV/JSON/logs/YAML, images. Sample runbooks seeded on startup. List and delete indexed docs; hash-based skip so unchanged files are not re-embedded. |
+| **Search** | Hybrid retrieval: vector search (Qdrant) + keyword boost + lexical rerank (or cross-encoder). Relevance threshold and context slack; per-embedding-model collections; broad questions get extra chunks. |
+| **Answering** | **RAG** (fixed pipeline) or **Agent** (LangChain `create_agent` + search tool). Streamed tokens (`POST /query/stream`). Follow-up questions use chat history; pronoun assumption note when needed. Date ranges annotated with pre-computed durations for tenure questions. |
+| **Grounding** | Inline citations `[1]`…; refuse off-topic (`model: none`); extractive fallback if LLM unavailable; citations only from retrieved chunks. |
+| **Agent guards** | Unsearched → RAG takeover; error → RAG takeover; search budget (1–2); refuse when tool finds nothing; no streaming until search returned data. |
+| **Cache** | Redis answer cache (normalized questions); cleared on ingest/delete. Separate agent cache keys. |
+| **UI — Chat** | RAG/Agent toggle; streamed answers; meta line (cache / RAG / agent / extractive / guards); sources expander; thumbs feedback; saved chats (sidebar, URL `?chat=`). |
+| **UI — Documents** | Upload, seed runbooks, list chunks, remove document. |
+| **UI — Monitoring** | Live metrics, latency breakdown, dependency health, alert counts, timeline, fire test alert. |
+| **UI — Evals** | Run 1–20 questions generated fresh from your index each time; both modes answer; side-by-side scores and latency; history of past runs (Redis). |
+| **Evals (CLI/CI)** | `evals/golden.json` (22 cases), optional `golden_resume.json` (5 hard cases); `python -m evals.runner`; CI gate on pass rate. |
+| **Observability** | Prometheus metrics (per-stage latency, cache, LLM fallbacks, agent tool/guard counters, feedback, alerts). Grafana dashboard (26 panels). 16 Alertmanager rules; webhook to API; in-app popups and banner. |
+| **Security** | Optional `X-API-Key`, rate limit (Redis), UI login, upload size/count limits, CORS, alert webhook token, structured errors with `request_id`. |
+| **Connectors** | Local + seed work today; SharePoint, Google Drive, Confluence behind one interface (`needs_credentials` until configured). |
+| **Models** | Default HF: Qwen2.5-7B-Instruct (answers), BAAI/bge-small-en-v1.5 (local embeddings). Offline hashing + lexical path for CI/corp firewall. Any OpenAI-compatible LLM. |
+| **Delivery** | Docker Compose (Qdrant, Redis, Prometheus, Alertmanager, Grafana, optional app image); GitHub Actions (lint, tests, evals, smoke). |
+
+**UI pages:** Chat · Documents · Evals · Monitoring (see [docs/OpsMind-Overview.pdf](docs/OpsMind-Overview.pdf) for a short printable overview).
 
 ## Quick start
 
-Requires Python 3.11+ and Docker Desktop (with **Model Runner** enabled in Settings → AI). All commands are PowerShell, run from the project folder. Steps 1–3 are one-time setup; after that, steps 4–6 start the app.
+Requires Python 3.11+ and Docker Desktop (for Qdrant, Redis and monitoring — **not** for AI models). All commands are PowerShell, run from the project folder.
 
 **1. Get the code and install Python dependencies**
 
@@ -71,41 +119,27 @@ python -m venv .venv
 Copy-Item .env.example .env
 ```
 
-**2. Pull the local models** (about 2.7 GB, once):
-
-```powershell
-$env:MODEL_RUNNER_HOST = "http://localhost:12434"
-docker model pull ai/llama3.2
-docker model pull ai/mxbai-embed-large
-docker model configure --context-size 4096 ai/llama3.2 -- --cache-ram 0
-```
-
-The last command keeps the model within a laptop's memory: a smaller context for the GPU, and no prompt cache in RAM. Without it, the model server can run out of memory and stop answering after a number of questions.
-
-**3. Point `.env` at the local models** (already the default in `.env.example`; see [SETUP_SECRETS.md](SETUP_SECRETS.md) for cloud providers and API keys):
+**2. Add your Hugging Face token to `.env`** — create one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (read access is enough):
 
 ```
-OPSMIND_EMBEDDING_BACKEND=openai
-OPSMIND_EMBEDDING_MODEL=ai/mxbai-embed-large
-OPSMIND_EMBEDDING_BASE_URL=http://localhost:12434/engines/v1
-OPSMIND_RERANKER_BACKEND=none
-OPSMIND_LLM_BASE_URL=http://localhost:12434/engines/v1
-OPSMIND_LLM_MODEL=ai/llama3.2
+OPSMIND_HF_API_TOKEN=hf_xxxxxxxx
 ```
 
-**4. Start the backing services** (Qdrant, Redis, Prometheus, Alertmanager, Grafana):
+The rest of the model settings in `.env.example` are already tuned for OpsMind. On first API start, `BAAI/bge-small-en-v1.5` downloads once for embeddings. Answers go to the HF Inference router (`Qwen/Qwen2.5-7B-Instruct`). Full detail: **[SETUP_SECRETS.md](SETUP_SECRETS.md)**.
+
+**3. Start the backing services** (Qdrant, Redis, Prometheus, Alertmanager, Grafana):
 
 ```powershell
 docker compose up -d
 ```
 
-**5. Terminal 1: start the API.** Wait for `Application startup complete`.
+**4. Terminal 1: start the API.** Wait for `Application startup complete`.
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
 ```
 
-**6. Terminal 2: start the UI**
+**5. Terminal 2: start the UI**
 
 ```powershell
 .\.venv\Scripts\python.exe -m streamlit run ui/streamlit_app.py
@@ -167,16 +201,19 @@ Set the keys in `.env` as described in [SETUP_SECRETS.md](SETUP_SECRETS.md). Wit
 
 ## Which models are used
 
-**Default: local models served by [Docker Model Runner](https://docs.docker.com/ai/model-runner/)** — no API keys, and documents never leave the machine:
+**Default: Hugging Face** (token in `OPSMIND_HF_API_TOKEN` — see [SETUP_SECRETS.md](SETUP_SECRETS.md)):
 
-| Role | Model | Endpoint |
+| Role | Model | Where it runs |
 |---|---|---|
-| Writes answers | `ai/llama3.2` (3B) | `http://localhost:12434/engines/v1/chat/completions` |
-| Embeddings for search | `ai/mxbai-embed-large` (1024 dims) | `http://localhost:12434/engines/v1/embeddings` |
+| Writes answers | `Qwen/Qwen2.5-7B-Instruct` | HF Inference router (`router.huggingface.co`) |
+| Embeddings for search | `BAAI/bge-small-en-v1.5` | This machine (`sentence-transformers`) |
+| Rerank (optional) | Lexical overlap (default) or `BAAI/bge-reranker-base` | Local if `OPSMIND_RERANKER_BACKEND=auto` |
 
-Setup is three clicks in Docker Desktop (see [SETUP_SECRETS.md](SETUP_SECRETS.md)). Each embedding model gets its own Qdrant collection, so switching models re-indexes automatically instead of mixing incompatible vectors. The refusal threshold is calibrated per model with `scripts/calibrate_threshold.py`: for mxbai, on-topic questions score 0.63–0.80 and off-topic ones 0.24–0.37, so the threshold is 0.45. Chunks slightly below the threshold (within `OPSMIND_CONTEXT_SLACK`, 0.12) are still given to the LLM when the best match clears it. Broad questions ("compare", "timeline", long multi-part questions) get 3 extra chunks of context.
+Your **document chunks** stay in Qdrant on your machine. The **question and retrieved excerpts** are sent to the chat model when it writes an answer.
 
-Any other OpenAI-compatible provider works by changing `OPSMIND_LLM_BASE_URL`, `OPSMIND_LLM_MODEL` and `OPSMIND_LLM_API_KEY` (Azure OpenAI, OpenAI, Groq, Hugging Face, Ollama — values in [SETUP_SECRETS.md](SETUP_SECRETS.md)).
+Each embedding model gets its own Qdrant collection (`opsmind_chunks__<model_slug>`). After changing `OPSMIND_EMBEDDING_MODEL`, re-index documents. Tune `OPSMIND_RETRIEVAL_SCORE_THRESHOLD` with `scripts/calibrate_threshold.py` (default **0.42** for bge-small).
+
+Any OpenAI-compatible provider works by changing `OPSMIND_LLM_BASE_URL`, `OPSMIND_LLM_MODEL` and `OPSMIND_LLM_API_KEY`.
 
 - The LLM is instructed to answer only from the retrieved excerpts and to cite them.
 - Without an LLM, or if the call fails, OpsMind returns the most relevant sentences with citations (**extractive** mode). Each fallback is counted in a metric.
@@ -201,7 +238,7 @@ Any other OpenAI-compatible provider works by changing `OPSMIND_LLM_BASE_URL`, `
 - **Grafana:** a dashboard with 26 charts is provisioned automatically from `ops/grafana/`. Its rows are service health, alerts, traffic and errors, latency and LLM, answer quality, and knowledge base.
 - **Alerts:** `ops/prometheus/alerts.yml` has 16 rules in five groups:
   - Availability: API, Redis or Qdrant down, 5xx rate, unhandled errors.
-  - Latency: p95 time to first token over 25s, full answer over 45s. These are sized for llama3.2 on a laptop GPU; tighten them (for example to 3s) on a dedicated GPU.
+  - Latency: p95 time to first token over 25s, full answer over 45s — sized for HF router / laptop; tighten on a faster endpoint.
   - Quality: refusal rate, answers without sources, LLM failures, negative feedback, low cache hit ratio, empty index.
   - Security: bad API keys, rate-limit surges.
   - A demo test alert.
@@ -226,7 +263,7 @@ python -m evals.runner --mode rag --min-pass 0.9     # or --mode agent
 
 The runner writes [`evals/report.md`](evals/report.md) (RAG) or [`evals/report_agent.md`](evals/report_agent.md) with per-category scores and latency, and exits non-zero below `--min-pass`.
 
-**Results** (22 main questions and 5 hard resume questions, llama3.2 and mxbai-embed-large on a laptop):
+**Sample results** (22 main questions, 5 hard resume questions; exact scores depend on your LLM):
 
 | Setup | Main set | Resume set | Typical full answer, main set (p50) |
 |---|---|---|---|
@@ -290,13 +327,15 @@ The runner supports `must_contain` (all of these terms), `must_contain_any` (at 
 | `GET /documents` | List indexed documents with chunk counts |
 | `DELETE /documents/{doc_id}` | Remove a document from the index |
 | `GET /ops/summary` | Health, index size and key metrics |
+| `POST /evals/runs` | Start a dynamic RAG vs agent evaluation (`questions`: 1–20) |
+| `GET /evals/runs` · `GET /evals/runs/{id}` | List or fetch evaluation results |
 | `GET /healthz` / `GET /readyz` | Liveness / readiness probes |
 | `GET /metrics` | Prometheus metrics |
 
 ## Tests
 
 ```powershell
-pytest                          # 39 unit tests (RAG, agent guards, security, answering, streaming, alerts)
+pytest                          # unit tests (RAG, agent guards, dates, security, evals, streaming, alerts)
 python scripts/verify_flow.py   # 16 end-to-end checks incl. auth, rate limit, upload limits, delete (needs Docker)
 ```
 
