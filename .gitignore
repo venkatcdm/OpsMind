@@ -20,3 +20,5 @@ certs/*.crt
 _qa_*
 # Answers about a personal document
 evals/report_resume*
+
+docs/
